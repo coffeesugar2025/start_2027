@@ -1,0 +1,501 @@
+{
+  "project": "Enterprise HR Agent Platform",
+  "version": "0.1.0",
+  "files": [
+    {
+      "path": ".env.example",
+      "size": 337,
+      "sha256": "6ebc527162bde8235b37f8da29fd1d30e47df3839e667964b3348a51fd4ef528"
+    },
+    {
+      "path": ".gitignore",
+      "size": 83,
+      "sha256": "e0bd506b7da26bd4cee4d8b74be26f2974a7194533af708c1bbf6fe5a96f2f65"
+    },
+    {
+      "path": "ACCEPTANCE-REPORT.md",
+      "size": 1495,
+      "sha256": "10449b6523a16852b0c74ca1b9b2bf57369d2aad0a069037e554c027c7bb7286"
+    },
+    {
+      "path": "README.md",
+      "size": 2713,
+      "sha256": "71c88fead40c2a803c32223a71b151147880b4864eeeaaaa6d5284d2afc5ed15"
+    },
+    {
+      "path": "backend/Dockerfile",
+      "size": 199,
+      "sha256": "c9c4fe617ea5ff3ab623bc06deb93647995a3218f18517986cc5d2be9db8926b"
+    },
+    {
+      "path": "backend/README.md",
+      "size": 696,
+      "sha256": "5551d587832529f122412f88857ce3df0a6e3d10242e3f8cd7886a1b08c69e48"
+    },
+    {
+      "path": "backend/app/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/agents/README.md",
+      "size": 268,
+      "sha256": "f627a424d19e14a6cd782b774ef9c38fbec613347abbba43c5954cd2c4dc6e51"
+    },
+    {
+      "path": "backend/app/agents/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/agents/base.py",
+      "size": 4738,
+      "sha256": "df3b8da86f4605cf7f7fd4bf39eaac26dc9d43a08d5ef5d217ebe23067f111d7"
+    },
+    {
+      "path": "backend/app/agents/supervisor.py",
+      "size": 1408,
+      "sha256": "4c9e8fdae65f23eb9bd777b6eddbf0123f77a19459e69d6af5ea98f5401246e6"
+    },
+    {
+      "path": "backend/app/api/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/api/deps.py",
+      "size": 522,
+      "sha256": "3ef8cc745c467353778d794747258fe258e2ba3fa9a870caf9f1136e40a0a211"
+    },
+    {
+      "path": "backend/app/api/routes.py",
+      "size": 7500,
+      "sha256": "efaabf77e4a4eba8b418ea3fc0c6be39e6b71be778dd2248a04043d9fe18df40"
+    },
+    {
+      "path": "backend/app/audit/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/audit/service.py",
+      "size": 572,
+      "sha256": "c88852c97b3d6be2b9c4164401b2008203d79d7cf6e191002312f019026f953b"
+    },
+    {
+      "path": "backend/app/business/README.md",
+      "size": 259,
+      "sha256": "cedb93dd30ff00a3396d6e3e8a96be988ffcc4e4bc5c8f7fed3e37f86755ef13"
+    },
+    {
+      "path": "backend/app/business/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/business/repository.py",
+      "size": 2510,
+      "sha256": "fd62b0ad803f7c3810764bcd51644a3290f21c9724114473578c64e51994a199"
+    },
+    {
+      "path": "backend/app/business/services.py",
+      "size": 790,
+      "sha256": "15db9e26868565baa885de49a9b34748b5028bfb7624b4f12d4cdab83e923b53"
+    },
+    {
+      "path": "backend/app/capabilities/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/capabilities/mcp/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/capabilities/mcp/gateway.py",
+      "size": 823,
+      "sha256": "8d4c4b4416b2233971df0248a545a384d91e23e21b805f4dac3a05689793306e"
+    },
+    {
+      "path": "backend/app/capabilities/plugins/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/capabilities/plugins/base.py",
+      "size": 483,
+      "sha256": "4de935822e58e73ff6e9f1b806093b3f6fc49378672be4367cfab21acba47c5f"
+    },
+    {
+      "path": "backend/app/capabilities/skills/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/capabilities/skills/catalog.py",
+      "size": 909,
+      "sha256": "2df3cb9dbf99b45cf3023b43a88a6dfa83f1c8693cb225d4614628451ae5e237"
+    },
+    {
+      "path": "backend/app/capabilities/tools/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/capabilities/tools/hr_tools.py",
+      "size": 1063,
+      "sha256": "d59cbe18fd56a02dab4389dd39a85e154155b773800159cdf493ab1c527783e7"
+    },
+    {
+      "path": "backend/app/capabilities/tools/registry.py",
+      "size": 1052,
+      "sha256": "82d48ad8decc0e47637bec8d52efc776947996db48d96ff5f5ed5f21107d42cf"
+    },
+    {
+      "path": "backend/app/core/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/core/config.py",
+      "size": 758,
+      "sha256": "b1db9cdbe3d9d92b7dc9e5d21292d8f48b662f2234779acfea54410ec89e4ba0"
+    },
+    {
+      "path": "backend/app/core/errors.py",
+      "size": 222,
+      "sha256": "9002173878ad555b9f62cf96c672bb81a8ec6f774cb1f178405162ed4d7136fc"
+    },
+    {
+      "path": "backend/app/core/logging.py",
+      "size": 257,
+      "sha256": "1fbbeaa0bf47d1fe5cb5a8312216beb0167f7f6e2ba26844ce24d2961d8c3e82"
+    },
+    {
+      "path": "backend/app/core/security.py",
+      "size": 1032,
+      "sha256": "05c3b296d3de3175ada58d8f67ec63cfd47845b26426b6a9659aedf6ba445768"
+    },
+    {
+      "path": "backend/app/evaluation/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/evaluation/metrics.py",
+      "size": 374,
+      "sha256": "664631bd6ee9c24ec816b3309fbf3c62e8cb55afdba8665f60972fc6c52d73e6"
+    },
+    {
+      "path": "backend/app/knowledge/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/knowledge/ingestion.py",
+      "size": 466,
+      "sha256": "820abd7ecf7b937514eaed87dbd410003a8bfca6fc1f819b08e181cb51c61e26"
+    },
+    {
+      "path": "backend/app/knowledge/retrieval.py",
+      "size": 1819,
+      "sha256": "3af595ac2b93ce1176bf4058a30ad14e49251af093a62dd97329446a2efab079"
+    },
+    {
+      "path": "backend/app/main.py",
+      "size": 1100,
+      "sha256": "8174b40ce8fdbc08d3e8b1055cf7574ada78758950b9f1686594ed7f8c9d4d8b"
+    },
+    {
+      "path": "backend/app/memory/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/memory/service.py",
+      "size": 1003,
+      "sha256": "80b9ac290b4b7fbfceec997f1fff0a369360fec73acac5e433d007be9f48885d"
+    },
+    {
+      "path": "backend/app/model_gateway/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/model_gateway/llm.py",
+      "size": 1012,
+      "sha256": "7c9db513ed0933fbb02880f4d34ac2b7721795ede24f9d981cb4277c5a7b1291"
+    },
+    {
+      "path": "backend/app/model_gateway/router.py",
+      "size": 662,
+      "sha256": "1f283c4178f6c8624078a5f8d8ca44605a2ab2fe63b6bea326429474d444da43"
+    },
+    {
+      "path": "backend/app/observability/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/observability/tracing.py",
+      "size": 488,
+      "sha256": "910dbbca9f9cad8a0f6460dc09fa6279b2d0b42ced54368b6b8368ffae47c53c"
+    },
+    {
+      "path": "backend/app/orchestration/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/orchestration/checkpoint.py",
+      "size": 403,
+      "sha256": "a68367836ef0a5ac787857a9f542846e359a79c7666a90de391ffbd6375d13bb"
+    },
+    {
+      "path": "backend/app/orchestration/graph.py",
+      "size": 1464,
+      "sha256": "91ddf214f75de89a4950c2b9cffb89596f47b25753c04c822aa7003ba346de9a"
+    },
+    {
+      "path": "backend/app/schemas.py",
+      "size": 1137,
+      "sha256": "a5af9765574a58f0673e42f2429813274cfd7a54fb8d1cb84c278bf58a049db7"
+    },
+    {
+      "path": "backend/app/security/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/security/guardrails.py",
+      "size": 514,
+      "sha256": "f82d84eb68406ffef151340048589b5be2a1e67ab5f5ec375d64f7574966110a"
+    },
+    {
+      "path": "backend/app/workflows/__init__.py",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "backend/app/workflows/approval.py",
+      "size": 903,
+      "sha256": "59fb3e66d7b21fafad9f86a2475367ce8ad1da37b4d3a59b2a8068cb24ceb1a2"
+    },
+    {
+      "path": "backend/app/workflows/leave.py",
+      "size": 585,
+      "sha256": "fa16781e287b7064cc08048e41f93701a80baa791cad23c32f295705d4280fb8"
+    },
+    {
+      "path": "backend/migrations/001_initial_schema.sql",
+      "size": 4259,
+      "sha256": "fa8bfc7e68bb311f3a58509600af444da3a0d920d600b2e2d02c134c439d0f6f"
+    },
+    {
+      "path": "backend/pyproject.toml",
+      "size": 934,
+      "sha256": "9e7c973920428e7a53374581723acb2bc89f9a51c70534514094c7a798d202fb"
+    },
+    {
+      "path": "backend/tests/test_agents.py",
+      "size": 709,
+      "sha256": "42452ea991d2c604666fc1ad7dd87c0c1dbb153beadba39285441929039972e1"
+    },
+    {
+      "path": "backend/tests/test_api.py",
+      "size": 419,
+      "sha256": "cefcd3cfc8427932bc58c3d7109e02c2afaf0dbdc8d347097df144b4de8e9486"
+    },
+    {
+      "path": "backend/tests/test_business.py",
+      "size": 807,
+      "sha256": "156daa4bbf09cd788bdd410b2e79e6c4041d761a430cef4c73e450a59ac80038"
+    },
+    {
+      "path": "backend/tests/test_security.py",
+      "size": 742,
+      "sha256": "fe75e27e6ef21a44878dccd3b442091a0a2b86a55eb26630909175822185f666"
+    },
+    {
+      "path": "backend/tests/test_workflows.py",
+      "size": 554,
+      "sha256": "2bd4bcfbdfa5e902d49359060937ae7478099d0c389c5dc054d5104571395d64"
+    },
+    {
+      "path": "docker-compose.yml",
+      "size": 529,
+      "sha256": "b061822c699ceed59a452bf50f9400df0625ffd966702cd7d48f59fc99a9aecc"
+    },
+    {
+      "path": "docs/00-product-requirements.md",
+      "size": 3489,
+      "sha256": "61c4161dd6c6f2c712b5464d3682746a4dc55322233f3ba14a8200464debc11a"
+    },
+    {
+      "path": "docs/01-system-architecture.md",
+      "size": 2739,
+      "sha256": "6570d28a433c286e61e0d20be415f287d6ab2c037e026ceb8bd1184a1ee8b7e1"
+    },
+    {
+      "path": "docs/02-agent-design.md",
+      "size": 3128,
+      "sha256": "5f81b511f50c31b075ada271a3d4a5a9f3821fd7cd508375d7d2dce8be92c116"
+    },
+    {
+      "path": "docs/03-rag-memory-mcp.md",
+      "size": 1990,
+      "sha256": "3088f7f44e275e5ccd106f62967bd5c9f2ce5c1e6a92d18b98880a85ab3c62d6"
+    },
+    {
+      "path": "docs/04-data-model.md",
+      "size": 4918,
+      "sha256": "77269ec61714a433f7dcaf1ff4be95008f66b04e6277ca21eafe9ecd09d54e6e"
+    },
+    {
+      "path": "docs/05-api-reference.md",
+      "size": 2066,
+      "sha256": "ada1446287fe172f840b7412097833f7eded55f68c5e184571692b16352903a4"
+    },
+    {
+      "path": "docs/06-security-governance.md",
+      "size": 1944,
+      "sha256": "68bb7bd0e24abbeea65bbc8b8f7f1448041d28fa72082f762fdfce43869c0ae7"
+    },
+    {
+      "path": "docs/07-deployment-operations.md",
+      "size": 1677,
+      "sha256": "1e5b7ce90a194759a9eb87dff7fc030284ef1a67f642794b2efb783a2da4931f"
+    },
+    {
+      "path": "docs/08-testing-evaluation.md",
+      "size": 1677,
+      "sha256": "3c490406b72e843c2251eaa6e599df4a8b33ad879df464779e4c53ce6493ad22"
+    },
+    {
+      "path": "docs/09-development-roadmap.md",
+      "size": 1890,
+      "sha256": "a68296fb2d8e79364b95939872edb576d5c44c175907ecf76307570bc6282001"
+    },
+    {
+      "path": "docs/README.md",
+      "size": 806,
+      "sha256": "71f218bc5d543ac78466990783c1d9be2fda2d3882ab68d6b1e3e800c013353d"
+    },
+    {
+      "path": "docs/diagrams/01-platform-architecture.mmd",
+      "size": 713,
+      "sha256": "0d77f9dcec174a21943d8a5df31ea43777a53d322ede49042de122650199becf"
+    },
+    {
+      "path": "docs/diagrams/02-hr-leave-workflow.mmd",
+      "size": 380,
+      "sha256": "d5dfe57a9935a30b2216021f5948361d0833de967fb8bf4107066d48a9312908"
+    },
+    {
+      "path": "docs/diagrams/03-agent-state-machine.mmd",
+      "size": 436,
+      "sha256": "bdd260518f7b322d2a2040a2c04cce36628010a5441129fb41730192dc1a96be"
+    },
+    {
+      "path": "docs/diagrams/04-erd.mmd",
+      "size": 366,
+      "sha256": "94708543de0910600e8f772cdc5d230445a86b0e35136452409ce75dbf494304"
+    },
+    {
+      "path": "file-manifest.json",
+      "size": 15823,
+      "sha256": "01c3c2b90dbfb624956860e371bc31915c605f599a7778287a70d736deca699f"
+    },
+    {
+      "path": "frontend/Dockerfile",
+      "size": 116,
+      "sha256": "c336561275d91afacec3e5e088e2764fba038bc99d8b78a6346ca237cdfb5dad"
+    },
+    {
+      "path": "frontend/index.html",
+      "size": 275,
+      "sha256": "e4f435fe272d14062f41e2bf71c202c2c9a95e00eea172f1f551225cf658284a"
+    },
+    {
+      "path": "frontend/package.json",
+      "size": 474,
+      "sha256": "c0c4e6959cfcc3a1fce1a2cdf57627e1b4fe9353c8bc74f01587d6392e741718"
+    },
+    {
+      "path": "frontend/src/App.vue",
+      "size": 847,
+      "sha256": "b96ea382d8ed620f1980f13963c1856eeb93163c5386aae2287d38c6d541335c"
+    },
+    {
+      "path": "frontend/src/api/client.ts",
+      "size": 326,
+      "sha256": "76ac6e0af30f61deb80bf445863fd96eef7571e9ae29607b7e578d1eec619d4a"
+    },
+    {
+      "path": "frontend/src/main.ts",
+      "size": 300,
+      "sha256": "cac493d61780cb47dd725c843d6e638c615ee80f3c619528a9a7952cc0db57dd"
+    },
+    {
+      "path": "frontend/src/router.ts",
+      "size": 712,
+      "sha256": "e1045aea3af1d5a1598a2f2aca7820c5088a5d634c01e3c9ecb98bf43103c1ce"
+    },
+    {
+      "path": "frontend/src/style.css",
+      "size": 1920,
+      "sha256": "8defad721d4cb7d43c55f1258cdcdd9785073fe9a0dfc9da7fec62dd4caecd4c"
+    },
+    {
+      "path": "frontend/src/views/Agents.vue",
+      "size": 919,
+      "sha256": "60d17d4c80af634b968d9a3a8145f72e9da96aa06ef7dd49fefe1c7220eb07eb"
+    },
+    {
+      "path": "frontend/src/views/Approvals.vue",
+      "size": 758,
+      "sha256": "31a46812dae09c27c45030aba482033c2f4efce7d8a9c5fd404c7458e5015a24"
+    },
+    {
+      "path": "frontend/src/views/Attendance.vue",
+      "size": 1315,
+      "sha256": "b2094d48165a9fd740a9a3a5a08ad224f06e33138a49cec3097fd4184204549b"
+    },
+    {
+      "path": "frontend/src/views/Chat.vue",
+      "size": 1844,
+      "sha256": "c701752169ee23f7ae9194727b50403831fa71c6f36f6dc9031bc2a5d8fe4498"
+    },
+    {
+      "path": "frontend/src/views/Dashboard.vue",
+      "size": 1424,
+      "sha256": "920cd7ceccf790127c4fc292bd8a7951e4a1aed13e9189107bc396a63c9556ca"
+    },
+    {
+      "path": "frontend/src/views/Employees.vue",
+      "size": 773,
+      "sha256": "4640d3af7f215c9bbb74dbcd7f55efce9deca6e61cf16bb95c90353e09a0ea45"
+    },
+    {
+      "path": "frontend/src/views/Knowledge.vue",
+      "size": 1014,
+      "sha256": "293c84706b1bb80f2e2de029ffc6760fe9e75a3ae1a163a23d23c6602a399f81"
+    },
+    {
+      "path": "frontend/tsconfig.json",
+      "size": 323,
+      "sha256": "91bc6e96d06742c7873a494f4feca835c98e64f8a3864ab5ef30ee7111515fa6"
+    },
+    {
+      "path": "frontend/vite.config.ts",
+      "size": 176,
+      "sha256": "337c6e7e3af0a66a32bb0fe35e0707638f823a12f62aa493d1020cdb17921b16"
+    },
+    {
+      "path": "scripts/verify_project.py",
+      "size": 469,
+      "sha256": "9ea93d07790c9f1dbd88e2965de9432aa486e9f8e79af8885f4da751f17c4f3d"
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+flowchart TB
+  subgraph Client
+    WEB[Vue 3 Web App]
+  end
+  subgraph Backend
+    API[FastAPI Gateway]
+    IAM[OIDC / RBAC / ABAC]
+    APP[HR Application Services]
+    GRAPH[LangGraph Runtime]
+    SUP[Supervisor Agent]
+    RAG[RAG Service]
+    MEM[Memory Service]
+    MCP[MCP Tool Gateway]
+  end
+  subgraph Agents
+    REC[Recruitment]
+    EMP[Employee Service]
+    ATT[Attendance]
+    PERF[Performance]
+    LEARN[Learning]
+  end
+  subgraph Data
+    PG[(PostgreSQL)]
+    REDIS[(Redis)]
+    VDB[(Vector DB)]
+    OBJ[(Object Storage)]
+  end
+  WEB --> API --> IAM --> APP --> GRAPH --> SUP
+  SUP --> REC & EMP & ATT & PERF & LEARN
+  GRAPH --> RAG & MEM & MCP
+  APP --> PG
+  MEM --> REDIS
+  RAG --> VDB
+  RAG --> OBJ

@@ -1,0 +1,10 @@
+erDiagram
+  TENANT ||--o{ USER : has
+  TENANT ||--o{ DEPARTMENT : has
+  DEPARTMENT ||--o{ EMPLOYEE : contains
+  EMPLOYEE ||--o{ LEAVE_REQUEST : submits
+  LEAVE_REQUEST ||--o{ APPROVAL : needs
+  JOB_REQUISITION ||--o{ APPLICATION : receives
+  AGENT ||--o{ AGENT_RUN : runs
+  KNOWLEDGE_DOCUMENT ||--o{ KNOWLEDGE_CHUNK : chunks
+  CONVERSATION ||--o{ MESSAGE : contains

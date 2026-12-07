@@ -1,0 +1,12 @@
+flowchart TD
+  A[Employee submits leave request] --> B[Validate dates and policy]
+  B --> C{Authorized manager?}
+  C -- No --> D[Reject / route to HR]
+  C -- Yes --> E[Create pending approval]
+  E --> F[Manager reviews]
+  F --> G{Decision}
+  G -- Approve --> H[Update leave status]
+  G -- Reject --> I[Record rejection]
+  H --> J[Notify employee]
+  I --> J
+  J --> K[Audit event]

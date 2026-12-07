@@ -1,0 +1,13 @@
+stateDiagram-v2
+  [*] --> Received
+  Received --> Authenticated
+  Authenticated --> Classified
+  Classified --> Executing
+  Executing --> Validating
+  Validating --> AwaitingApproval: Sensitive operation
+  Validating --> Completed: Read-only answer
+  AwaitingApproval --> Completed: Approved or rejected
+  Executing --> Failed: Retry exhausted
+  Failed --> Recoverable: Checkpoint exists
+  Recoverable --> Executing
+  Completed --> [*]
