@@ -1,0 +1,359 @@
+@@ md
+# 02_04 知识库生命周期：增量索引、版本、删除、ACL 与索引漂移
+
+> **上一节解决了「怎么查得准」，本节解决「知识变了怎么办」。**
+> 企业知识库不是一次性导入的静态语料：文档会改版、会下架、有权限差异，索引还会悄悄落后于源文件。
+
+| 动作 | 触发场景 | 正确做法 |
+| --- | --- | --- |
+| 增量索引 | 新增/更新文档 | 只 Embedding 变化的块，复用向量缓存；结构（矩阵/BM25）重建 |
+| 版本去重 | 同一 `doc_id` 有多个 `version` | 检索只命中最新版，旧版保留可追溯（superseded） |
+| 删除 | 文档下架/合规删除 | 软删除（可恢复 + 审计）优先；硬删除需同步清缓存 |
+| ACL 过滤 | 不同角色看不同内容 | **检索前**按 `acl` 裁剪，不是检索后删结果 |
+| 索引漂移 | 源文件变了索引没更新 | 对账 `doc_id + version` 清单，发现 missing / stale / orphan |
+@@ code
+import numpy as np
+from rank_bm25 import BM25Okapi
+
+from agent_learning import data
+from agent_learning.models import get_embeddings
+from agent_learning.nb import banner, section, table
+from agent_learning.offline import bigrams
+from agent_learning.rag import split_documents
+
+banner("02_04 知识库生命周期", "增量索引 / 版本去重 / 删除 / ACL / 索引漂移")
+
+
+def version_key(v: str):
+    """'4.10' > '4.9' —— 必须按数字段比较，字符串比较会出错。"""
+    return tuple(int(part) for part in str(v).split(".") if part.isdigit())
+
+
+class LifecycleKB:
+    """教学版知识库索引：向量缓存 + 全量结构重建。
+
+    与生产（Chroma/FAISS/Qdrant 的 upsert/delete）原理一致：
+    真正贵的是 **Embedding 计算**，所以要缓存；结构重建（矩阵拼接、BM25 refit）是廉价的。
+    """
+
+    def __init__(self, embeddings, docs=(), chunk_size: int = 500):
+        self.embeddings = embeddings
+        self.chunk_size = chunk_size
+        self.versions = {}        # doc_id -> {version: Document}
+        self.deleted = set()      # 软删除的 doc_id
+        self.cache = {}           # uid -> vector（跨版本复用）
+        self.embedded_chunks = 0  # 累计真正调用 Embedding 的块数
+        for doc in docs:          # 首次导入：批量灌入
+            self.versions.setdefault(doc.metadata["doc_id"], {})[doc.metadata["version"]] = doc
+        self.sync()
+
+    # ---------- 写入路径 ----------
+    def upsert(self, doc):
+        meta = doc.metadata
+        self.versions.setdefault(meta["doc_id"], {})[meta["version"]] = doc
+        self.deleted.discard(meta["doc_id"])
+        self.sync()
+
+    def delete(self, doc_id, soft: bool = True):
+        if soft:
+            self.deleted.add(doc_id)
+        else:
+            self.versions.pop(doc_id, None)
+        self.sync()
+
+    def restore(self, doc_id):
+        self.deleted.discard(doc_id)
+        self.sync()
+
+    # ---------- 视图 ----------
+    def active_docs(self):
+        out = []
+        for doc_id, versions in self.versions.items():
+            if doc_id in self.deleted:
+                continue
+            out.append(versions[max(versions, key=version_key)])
+        return out
+
+    def manifest(self):
+        return {d.metadata["doc_id"]: d.metadata["version"] for d in self.active_docs()}
+
+    # ---------- 索引重建（只 Embedding 新块）----------
+    @staticmethod
+    def _uid(chunk):
+        return f"{chunk.metadata['doc_id']}#v{chunk.metadata['version']}#{chunk.metadata['chunk_index']}"
+
+    def sync(self):
+        self.chunks = []
+        for doc in self.active_docs():
+            for i, chunk in enumerate(split_documents([doc], self.chunk_size, 0, "recursive")):
+                chunk.metadata = {**doc.metadata, "chunk_index": i}
+                self.chunks.append(chunk)
+
+        fresh = [c for c in self.chunks if self._uid(c) not in self.cache]
+        if fresh:                                  # 只有新块才付 Embedding 的钱
+            vectors = self.embeddings.embed_documents([c.page_content for c in fresh])
+            for chunk, vec in zip(fresh, vectors):
+                self.cache[self._uid(chunk)] = vec
+            self.embedded_chunks += len(fresh)
+
+        dim = len(next(iter(self.cache.values()))) if self.cache else 1
+        self.matrix = (np.array([self.cache[self._uid(c)] for c in self.chunks])
+                       if self.chunks else np.zeros((0, dim)))
+        self.bm25 = BM25Okapi([bigrams(c.page_content) for c in self.chunks]) if self.chunks else None
+
+    # ---------- 检索 ----------
+    def search(self, query, k=4, role=None, mode="vector"):
+        qvec = np.array(self.embeddings.embed_query(query))
+        if mode == "vector" or self.bm25 is None:
+            scores = self.matrix @ qvec if len(self.chunks) else np.array([])
+        else:
+            scores = np.array(self.bm25.get_scores(bigrams(query)))
+        order = np.argsort(-scores)
+        picked, seen = [], {}
+        for idx in order:
+            chunk = self.chunks[idx]
+            if role and role not in chunk.metadata.get("acl", []):
+                continue
+            doc_id = chunk.metadata["doc_id"]
+            if seen.get(doc_id, 0) >= 1:           # 每篇文档只取最相关的一块
+                continue
+            seen[doc_id] = seen.get(doc_id, 0) + 1
+            picked.append((chunk, float(scores[idx])))
+            if len(picked) >= k:
+                break
+        return picked
+
+
+embeddings = get_embeddings()
+kb = LifecycleKB(embeddings, data.load_documents())
+print(f"初始索引：{len(kb.active_docs())} 篇文档 / {len(kb.chunks)} 块 / 累计 Embedding {kb.embedded_chunks} 块")
+@@ md
+## 1. 增量索引：贵的不是「重建」，是「重新 Embedding」
+
+一次全量重建的开销 = `文档数 × 平均块数` 次 Embedding 调用。文档从 100 份涨到 10000 份，
+每次改一份就全量重算，成本线性爆炸——这是很多团队 RAG 上线后账单失控的原因。
+
+正确做法：**内容哈希/版本号做键，缓存向量；只对新增块调用 Embedding**。
+
+本节的 `LifecycleKB.sync()` 就是这么做的：
+
+- `uid = doc_id#version#chunk_index`：版本一变，uid 全变 → 旧向量自然失效；
+- `cache[uid]` 命中就不重算；
+- 矩阵与 BM25 用现有向量**重建**（纯内存拷贝，微秒级）。
+
+> 生产里还要考虑：Embedding 模型的**版本**也要进 uid（换模型必须全量重算），以及批量写入的限流。
+@@ code
+def search_report(kb, query, k=3, role=None):
+    return [
+        {
+            "doc_id": chunk.metadata["doc_id"],
+            "ver": chunk.metadata["version"],
+            "score": round(score, 3),
+            "snippet": chunk.page_content.strip().replace("\n", " ")[:34],
+        }
+        for chunk, score in kb.search(query, k=k, role=role)
+    ]
+
+
+QUERY = "退款超过 50000 元需要谁审批？"
+section("v1（当前生效版本）检索结果")
+table(search_report(kb, QUERY))
+@@ md
+## 2. 场景：v1 → v2 文档更新
+
+风控调整：退款需总监审批的门槛从 **5 万下调到 3 万**。文档 `SOP-REFUND-QUALITY` 从 `v4.1` 升到 `v4.2`。
+
+真实系统里这件事由 CMS / Git / 文档平台触发 webhook，RAG 侧要做的是：
+
+1. 拿到新版本正文 + front matter；
+2. `upsert` 新版本（**不删旧版本**，保留可追溯）；
+3. 检索侧只暴露最新版（版本去重在 `active_docs()` 里完成）；
+4. 记录变更审计（谁改的、改了什么）。
+@@ code
+old = next(d for d in data.load_documents() if d.metadata["doc_id"] == "SOP-REFUND-QUALITY")
+new_text = old.page_content.replace("| > 50000 元 | 财务总监 → 运营总监 |", "| > 30000 元 | 财务总监 → 运营总监 |")
+assert new_text != old.page_content, "v2 正文没有变化，检查替换目标"
+
+v2 = type(old)(page_content=new_text, metadata={**old.metadata, "version": "4.2", "updated_at": "2024-06-01"})
+before_chunks, before_embedded = len(kb.chunks), kb.embedded_chunks
+kb.upsert(v2)
+
+section("更新后的索引状态")
+print(f"块数：{before_chunks} → {len(kb.chunks)}（整篇重新切块，uid 因版本变化全部重建）")
+print(f"新增 Embedding：{kb.embedded_chunks - before_embedded} 块（其余块复用缓存，未重复付费）")
+print(f"当前生效版本：{kb.manifest()['SOP-REFUND-QUALITY']}")
+
+section("同一问题的检索结果（应出现 v4.2）")
+table(search_report(kb, QUERY))
+@@ md
+## 3. 版本去重：同 doc 只留最新，但旧版不能「消失」
+
+两个要求经常冲突：
+
+- **检索侧**：只能返回最新版，否则用户看到已废止的金额阈值；
+- **审计侧**：必须能回答「上个版本怎么写的」，尤其是合规/事故复盘。
+
+解法是 **superseded（被取代）** 标记：
+
+```
+doc_id = SOP-REFUND-QUALITY
+  v4.1  → status=superseded, superseded_by=v4.2, 可查不可检索
+  v4.2  → status=active,     检索唯一入口
+```
+
+`version_key()` 用数字段比较，`4.10 > 4.9`；用字符串比较会得到相反的结论——版本号是**数字**，不是字符串。
+@@ code
+section("版本台账")
+rows = []
+for doc_id, versions in sorted(kb.versions.items()):
+    latest = max(versions, key=version_key)
+    rows.append(
+        {
+            "doc_id": doc_id,
+            "versions": ",".join(sorted(versions, key=version_key)),
+            "active": latest,
+            "chunks": sum(1 for c in kb.chunks if c.metadata["doc_id"] == doc_id),
+            "state": "deleted" if doc_id in kb.deleted else "active",
+        }
+    )
+table(rows)
+print(f"\n版本号排序验证：version_key('4.10')={version_key('4.10')} > version_key('4.9')={version_key('4.9')}"
+      f" → {version_key('4.10') > version_key('4.9')}")
+
+hits = kb.search(QUERY, k=3)
+assert all(h[0].metadata["version"] == "4.2" for h in hits if h[0].metadata["doc_id"] == "SOP-REFUND-QUALITY")
+print("✅ 检索结果中 SOP-REFUND-QUALITY 只出现 v4.2（旧版仍留在 versions 里可查）")
+print("旧版正文仍可追溯：", kb.versions["SOP-REFUND-QUALITY"]["4.1"].page_content.count("50000"), "处提到 50000")
+@@ md
+## 4. 删除：软删优先，硬删要清干净
+
+| 方式 | 行为 | 适用 |
+| --- | --- | --- |
+| 软删除 | `deleted.add(doc_id)`，数据保留 | 下架、违规待审、误操作回滚 |
+| 硬删除 | 从 `versions` 移除 + 清向量缓存 | 合规删除（GDPR/数据出境）、确定不再使用 |
+
+删除最容易出的问题是**「删了文档，向量还在」**：向量库里的旧块继续被召回，答案引用一份已经不存在的文档。
+所以删除必须是一条**贯穿链路**的操作：元数据 → 向量库 → BM25 → 缓存 → 引用白名单。
+@@ code
+target = "RB-MQ-BACKLOG"
+mq_doc = next(d for d in data.load_documents() if d.metadata["doc_id"] == target)
+before = len(kb.chunks)
+kb.delete(target, soft=True)
+section(f"软删除 {target}")
+print(f"块数 {before} → {len(kb.chunks)}；检索仍能返回其它运维文档：")
+table(search_report(kb, "消息堆积了能不能直接改消费位点", k=3))
+
+kb.restore(target)
+print(f"\n恢复后块数：{len(kb.chunks)}（向量缓存命中，无需重新 Embedding）")
+
+kb.delete(target, soft=False)
+print(f"硬删除后 versions 中是否还有该文档：{target in kb.versions}")
+comment = "硬删除只是从索引里消失，源目录里的文件还在 → 下次对账会被判成 missing 并重新导入"
+print(f"\n注意：{comment}")
+kb.upsert(mq_doc)
+print(f"重新导入后 versions 恢复：{target in kb.versions}（块数 {len(kb.chunks)}）")
+@@ md
+## 5. ACL：权限必须在检索前生效
+
+同一个问题，不同角色看到的文档不同。`acl` 字段就是答案。
+
+**为什么必须检索前裁剪**：如果先检索再删结果，未授权内容已经进入：
+① 上下文（模型可能说出来）② 日志 ③ 缓存 ④ trace。这在审计里就是数据泄露。
+
+本例三角色：
+
+| 角色 | 可见 | 不可见 |
+| --- | --- | --- |
+| `customer_service` | 退款、订单、SLA、库存 | 运维手册 |
+| `ops` | 订单、库存、运维手册 | 退款规范（无 ops 权限） |
+| `finance` | 退款、订单、SLA | 运维手册、MES |
+
+> `agent` 身份是给「Agent 自己调用工具」用的：它能查全部公开知识，但写操作另受 RBAC 管控（第 4 章）。
+@@ code
+ACL_QUERY = "退款超过多少金额需要总监审批？"
+rows = []
+for role in ("customer_service", "ops", "finance"):
+    docs_seen = [chunk.metadata["doc_id"] for chunk, _ in kb.search(ACL_QUERY, k=8, role=role)]
+    rows.append(
+        {
+            "role": role,
+            "可见文档数": len(docs_seen),
+            "top1": docs_seen[0] if docs_seen else "-",
+            "含退款规范": "SOP-REFUND-QUALITY" in docs_seen,
+            "含运维手册": any(d.startswith("RB-") for d in docs_seen),
+        }
+    )
+table(rows)
+print("\n关键：三个角色的『可见文档数』不同，说明过滤发生在检索阶段，而不是结果后处理。")
+@@ md
+## 6. 索引漂移（index drift）：最隐蔽的线上事故
+
+典型现场：运营改了 SOP，用户问「退款 5 万以上谁审批」，系统仍然按旧阈值回答。
+排查发现——**文档变了，索引没重建**。这就是索引漂移。
+
+三个信号，用 `doc_id + version` 清单就能对账：
+
+| 信号 | 含义 | 后果 |
+| --- | --- | --- |
+| `missing` | 源目录有新文档，索引里没有 | 新知识查不到 |
+| `stale` | 同 doc 但有更新版本 | 答案按旧版给 |
+| `orphan` | 索引里有，源目录已删除 | 引用失效文档 |
+
+生产做法：定时（或事件驱动）对账 + 告警 + 自动重建；把「索引版本」作为可观测指标暴露出来（`04_07`）。
+@@ code
+def detect_drift(kb, source_docs):
+    """对账：源文档清单 vs 索引 manifest，返回漂移明细。"""
+    disk = {d.metadata["doc_id"]: d.metadata["version"] for d in source_docs}
+    index = kb.manifest()
+    missing = sorted(set(disk) - set(index))
+    orphan = sorted(set(index) - set(disk))
+    stale = sorted(
+        doc_id for doc_id in set(disk) & set(index) if version_key(disk[doc_id]) > version_key(index[doc_id])
+    )
+    return {"missing": missing, "stale": stale, "orphan": orphan}
+
+
+# 模拟真实场景：源目录新增 1 篇 + 1 篇改版，但索引还没跟上
+source = data.load_documents()
+new_doc = type(old)(
+    page_content="# 退货逆向物流规范（SOP-RETURN-LOGISTICS）\n\n## 1. 退件入库\n\n退件到仓后 24 小时内完成质检与入库。\n",
+    metadata={
+        **old.metadata,
+        "doc_id": "SOP-RETURN-LOGISTICS",
+        "title": "退货逆向物流规范",
+        "version": "1.0",
+        "updated_at": "2024-06-10",
+    },
+)
+source.append(new_doc)
+drift = detect_drift(kb, source)
+section("漂移检测（索引落后于源目录）")
+print(f"missing（新增未入索引）: {drift['missing']}")
+print(f"stale（版本落后）      : {drift['stale']}")
+print(f"orphan（索引多余）     : {drift['orphan']}")
+
+for doc in source:                              # 修复：把源目录的新文档/新版本同步进索引
+    doc_id, ver = doc.metadata["doc_id"], doc.metadata["version"]
+    if doc_id not in kb.versions or ver not in kb.versions[doc_id]:
+        kb.upsert(doc)
+
+fixed = detect_drift(kb, source)
+section("修复后")
+print(f"missing={fixed['missing']} stale={fixed['stale']} orphan={fixed['orphan']}")
+print(f"累计 Embedding：{kb.embedded_chunks} 块（只为新增/改版付钱）")
+assert not any(fixed.values()), "漂移未修复干净"
+print("✅ 漂移归零：索引与源目录一致")
+@@ md
+## 小结
+
+1. **增量的本质是「向量缓存」**：`uid = doc_id#version#chunk_index` 变化即失效，未变的块复用向量；全量重算 Embedding 是最常见的成本黑洞。
+2. **版本去重靠「视图」而不是「删除」**：`versions` 保留全部历史，`active_docs()` 只暴露最新版，兼顾检索正确性与审计可追溯。
+3. **删除要贯穿链路**：元数据、向量、BM25、缓存、引用白名单，任何一层漏删都会让「已下架的文档」继续出现在答案里。
+4. **ACL 必须在检索阶段裁剪**：后过滤等于让未授权内容先进入上下文/日志/缓存，属于数据泄露。
+5. **索引漂移要用「清单对账」主动发现**：`missing / stale / orphan` 三个信号 + 定时告警，比等用户投诉便宜得多。
+
+## 练习
+
+1. 把 `LifecycleKB.sync()` 改成「只重建受影响文档的块」，用 `embedded_chunks` 与耗时证明它比全量重建快（提示：矩阵按 doc 分段拼接）。
+2. 给 `detect_drift` 加一个 `drift_score`（漂移文档数 / 总文档数），并设计一条告警规则：超过多少就必须阻断检索并提示「知识库维护中」。
+3. 模拟一次**误删事故**：硬删除一篇文档后，用 `versions` 里残留的引用去反查「哪些历史答案引用过它」，写出审计需要的字段清单。

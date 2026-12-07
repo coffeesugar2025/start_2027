@@ -1,0 +1,314 @@
+@@ md
+# 01_02 推理与规划：ReAct、Planning、Plan-and-Solve
+
+> 同一个模型，喂不同的**消息序列结构**，会得到完全不同的行为。
+> 本节用同一条业务任务跑三种策略，逐条对比消息序列、模型调用次数与 token 成本。
+
+任务固定为：**「SO20240512001 承诺 5-15 交付，还来得及吗？给我处置方案。」**
+
+| 策略 | 一句话 | 消息序列形状 |
+| --- | --- | --- |
+| **ReAct** | 想一步、做一步、看一步 | Thought → Action → Observation → Thought → … |
+| **Planning**（Plan-and-Execute） | 先把计划写完整，再照着执行 | Plan（结构化）→ 逐个 Action → 汇总 |
+| **Plan-and-Solve** | 计划与解题写在同一条回复里，执行后自检、必要时重规划 | Plan+Solve → Actions → Verify → Repair |
+
+@@ code
+import json
+
+from agent_learning.config import settings
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, section, show_messages, table
+from agent_learning.tokens import count_message_tokens
+from agent_learning.tools import query_inventory, query_order, search_knowledge
+
+banner("01_02 推理与规划", "ReAct / Planning / Plan-and-Solve 三种消息序列")
+print(describe(get_model()))
+
+TOOLS = [query_order, query_inventory, search_knowledge]
+TOOL_MAP = {t.name: t for t in TOOLS}
+TASK = "SO20240512001 承诺 2024-05-15 交付，还来得及吗？给我处置方案。"
+
+@@ md
+## 1. ReAct：Reasoning + Acting 交替
+
+ReAct（Yao et al., 2022）的核心不是让模型"想得更久"，而是让它在**每一步都拿到新证据再决定下一步**。
+
+```
+Thought: 我需要先确认订单状态和库存
+Action:  query_order({"order_id": "SO20240512001"})
+Observation: {"status": "PAID", "exception_type": "库存不足", ...}
+Thought: 库存不足，查一下 SKU-1001 的可用量
+Action:  query_inventory({"sku": "SKU-1001"})
+Observation: {"available": 6, "allocated": 20, "safety_stock": 15, ...}
+Thought: 缺口 14 件，且安全库存也不足 → 需要补发 + 改期
+Final Answer: ...
+```
+
+现代实现里，`Thought` 放在 `AIMessage.content`，`Action` 放在 `tool_calls`，
+`Observation` 就是 `ToolMessage` —— **同一套文本协议，换成了结构化字段**。
+
+@@ md
+### 关键约束：ReAct 的成本是「模型调用次数」
+
+每一轮 Observation 都要重新把**全部历史**喂给模型，所以 token 消耗随轮次近似平方增长。
+这也是 ReAct 在长任务上"越跑越贵、越跑越慢"的根因。
+
+@@ code
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+
+REACT_SYSTEM = """你是一个严谨的履约分析师。按 ReAct 格式工作：
+Thought: 你还需要什么证据
+Action:  调用一个工具
+拿到 Observation 后继续 Thought，直到可以下结论，最后输出 Final Answer。"""
+
+
+def _run_tool(name, args):
+    tool = TOOL_MAP.get(name)
+    if tool is None:
+        return f"错误：工具 {name} 未注册"
+    try:
+        value = tool.invoke(args)
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    except Exception as exc:
+        return f"工具异常：{type(exc).__name__}: {exc}"
+
+
+def react_run(task, model, max_rounds=5):
+    """ReAct：Thought 与 Action 交替，每步 Observation 回填。"""
+    bound = model.bind_tools(TOOLS)
+    messages = [SystemMessage(REACT_SYSTEM), HumanMessage(task)]
+    trace, model_calls = [], 0
+    while model_calls < max_rounds:
+        ai = bound.invoke(messages)
+        model_calls += 1
+        messages.append(ai)
+        thought = str(ai.content).split("Final Answer")[0].replace("Thought:", "").strip()
+        calls = ai.tool_calls or []
+        if not calls:
+            trace.append({"round": model_calls, "thought": thought[:46], "action": "-", "observation": "收敛"})
+            return {"status": "DONE", "messages": messages, "trace": trace, "model_calls": model_calls}
+        for call in calls:
+            obs = _run_tool(call["name"], call["args"])
+            messages.append(ToolMessage(content=obs[:800], tool_call_id=call["id"], name=call["name"]))
+            trace.append({
+                "round": model_calls,
+                "thought": thought[:46],
+                "action": f"{call['name']}({json.dumps(call['args'], ensure_ascii=False)})"[:52],
+                "observation": obs[:60],
+            })
+    return {"status": "MAX_ROUNDS", "messages": messages, "trace": trace, "model_calls": model_calls}
+
+@@ code
+section("ReAct 实跑（离线脚本模拟真实模型的三轮决策）")
+react_model = get_model(script=[
+    {"content": "Thought: 先确认订单状态与异常类型", "tool_calls": [{"name": "query_order", "args": {"order_id": "SO20240512001"}, "id": "r1"}]},
+    {"content": "Thought: 订单是库存不足，查 SKU-1001 可用量与安全库存", "tool_calls": [{"name": "query_inventory", "args": {"sku": "SKU-1001"}, "id": "r2"}]},
+    "Thought: 可用 6 件、需求 20 件、安全库存 15 件，缺口 14 件，5-15 前无法齐套。\n"
+    "Final Answer: 建议 A) 立即补发 14 件走空运；B) 与客户协商拆单交付；C) 写回 ERP 并通知客户。",
+])
+react = react_run(TASK, react_model)
+table(react["trace"])
+print("\n状态:", react["status"], "| 模型调用:", react["model_calls"], "| 消息条数:", len(react["messages"]))
+print("最终答案:", str(react["messages"][-1].content).split("Final Answer:")[-1].strip()[:100])
+
+@@ md
+## 2. Planning：先把计划写完整，再执行
+
+ReAct 的弱点：**每一步都重新思考，容易在长任务里丢掉全局目标**。
+Planning（Plan-and-Execute）把"想"和"做"分开：
+
+1. **Planner**：一次性产出结构化计划（目标 / 步骤 / 每步用什么工具 / 预期输出 / 风险）；
+2. **Executor**：按计划逐步执行，只负责"调工具、收结果"；
+3. **Summarizer**：汇总观察，给出最终答复。
+
+好处：计划可以**人工审核**、可以**缓存复用**、可以**并行调度**；
+代价：计划错了，整条链路都错（所以需要 verify + replan）。
+
+@@ code
+from pydantic import BaseModel, Field
+
+
+class PlanStep(BaseModel):
+    step: int = Field(description="步骤序号，从 1 开始")
+    tool: str = Field(description="要调用的工具名，例如 query_order")
+    args: dict = Field(description="工具参数")
+    purpose: str = Field(description="这一步要拿到什么证据")
+
+
+class Plan(BaseModel):
+    goal: str = Field(description="一句话目标")
+    steps: list[PlanStep] = Field(description="有序执行步骤")
+    risk: str = Field(default="", description="主要风险")
+
+
+def plan_then_execute(task, planner, summarizer):
+    """Plan-and-Execute：结构化计划 → 顺序执行 → 汇总。"""
+    plan = planner.with_structured_output(Plan).invoke([SystemMessage("你是履约计划器，只出计划不执行。"), HumanMessage(task)])
+    messages = [SystemMessage("你是履约执行器，严格按计划逐步执行。"), HumanMessage(task),
+                SystemMessage("计划：\n" + plan.model_dump_json())]
+    observations = []
+    for step in plan.steps:
+        obs = _run_tool(step.tool, step.args)
+        observations.append(obs)
+        messages.append(ToolMessage(content=obs[:800], tool_call_id=f"step-{step.step}", name=step.tool))
+    summary = summarizer.invoke(messages + [HumanMessage("基于以上观察给出最终答复与下一步动作。")])
+    messages.append(summary)
+    return {"plan": plan, "observations": observations, "messages": messages, "model_calls": 2}
+
+@@ code
+section("Planning 实跑")
+planner = get_model(script=[json.dumps({
+    "goal": "判断 SO20240512001 能否按期交付并给出处置方案",
+    "steps": [
+        {"step": 1, "tool": "query_order", "args": {"order_id": "SO20240512001"}, "purpose": "确认状态/交期/异常类型"},
+        {"step": 2, "tool": "query_inventory", "args": {"sku": "SKU-1001"}, "purpose": "确认可用量与安全库存缺口"},
+        {"step": 3, "tool": "search_knowledge", "args": {"query": "库存不足 补发 改期 SOP", "top_k": 2}, "purpose": "找准 SOP 依据"},
+    ],
+    "risk": "补发需要库存或采购支持，可能仍需审批",
+}, ensure_ascii=False)])
+summarizer = get_model(script=["结论：5-15 无法齐套（缺口 14 件）。建议补发 14 件 + 拆单交付，并写回 ERP。"])
+
+planning = plan_then_execute(TASK, planner, summarizer)
+table([{"#": s.step, "tool": s.tool, "args": json.dumps(s.args, ensure_ascii=False)[:40], "purpose": s.purpose} for s in planning["plan"].steps])
+print("\n目标:", planning["plan"].goal)
+print("风险:", planning["plan"].risk)
+print("模型调用:", planning["model_calls"], "| 观察条数:", len(planning["observations"]))
+print("答复:", str(planning["messages"][-1].content)[:110])
+
+@@ md
+## 3. Plan-and-Solve：计划与解题写在一起，执行后自检
+
+Plan-and-Solve（Wang et al., 2023）比 ReAct 更"轻"：**不要求每步都思考**，
+而是要求模型在开端写「Plan: … Solve: …」，把计划作为解题的一部分；
+执行完再追加一个**自检（verify）**环节，不通过就修一次。
+
+它的定位介于两者之间：
+
+- 比 ReAct 省调用（思考不必每步发生）；
+- 比 Planning 灵活（计划与执行在同一条消息里，随时可调）；
+- 但对**结构化程度要求低**，计划质量依赖模型自身，容易出现"计划写得好、执行跑偏"。
+
+@@ code
+class Check(BaseModel):
+    ok: bool = Field(description="结论是否可作为最终答复")
+    issue: str = Field(default="", description="存在的问题")
+    fix: str = Field(default="", description="修正建议")
+
+
+def plan_and_solve(task, model, checker, repair_model, max_rounds=4):
+    """Plan-and-Solve：第一条回复里同时给 Plan 与 Solve，执行后自检。"""
+    bound = model.bind_tools(TOOLS)
+    messages = [SystemMessage("先写 Plan: ...，再写 Solve: ... 并调用工具；最后给 Answer。"), HumanMessage(task)]
+    model_calls, trace = 0, []
+    while model_calls < max_rounds:
+        ai = bound.invoke(messages)
+        model_calls += 1
+        messages.append(ai)
+        calls = ai.tool_calls or []
+        if not calls:
+            break
+        for call in calls:
+            obs = _run_tool(call["name"], call["args"])
+            messages.append(ToolMessage(content=obs[:800], tool_call_id=call["id"], name=call["name"]))
+            trace.append({"call": model_calls, "action": call["name"], "observation": obs[:50]})
+    verdict = checker.with_structured_output(Check).invoke(messages + [HumanMessage("请检查上面的答复是否完整、有证据、可执行。")])
+    if not verdict.ok:
+        messages.append(repair_model.invoke(messages + [HumanMessage(f"自检发现：{verdict.issue}。请按建议修正：{verdict.fix}")]))
+    return {"messages": messages, "model_calls": model_calls + 2, "verdict": verdict, "trace": trace}
+
+@@ code
+section("Plan-and-Solve 实跑（含自检 + 一次修正）")
+ps_model = get_model(script=[
+    {"content": "Plan: 1) 查订单 2) 查库存 3) 给方案\nSolve: 先执行第 1 步",
+     "tool_calls": [{"name": "query_order", "args": {"order_id": "SO20240512001"}, "id": "p1"}]},
+    {"content": "Solve: 继续执行第 2 步", "tool_calls": [{"name": "query_inventory", "args": {"sku": "SKU-1001"}, "id": "p2"}]},
+    "Answer: 库存缺口 14 件，建议补发并改期。",
+])
+checker = get_model(script=[json.dumps({"ok": False, "issue": "没写清补发数量与客户沟通方案", "fix": "补上 14 件空运 + 拆单交付 + 客户通知时限"}, ensure_ascii=False)])
+repair = get_model(script=["修正后答复：缺口 14 件 → 空运补发 14 件（5-14 到仓）+ 拆单先发 6 件，今日 18:00 前通知客户改期至 5-16。"])
+
+ps = plan_and_solve(TASK, ps_model, checker, repair)
+table(ps["trace"])
+print("\n模型调用:", ps["model_calls"], "| 自检:", ps["verdict"].ok, "|", ps["verdict"].issue)
+print("最终答复:", str(ps["messages"][-1].content)[:120])
+
+@@ md
+## 4. 三种策略的量化对比
+
+同一任务、同一批工具、同样离线模型，只改**消息序列结构**。
+下面的数字是本次真实运行结果（不同任务/数据会有差异，但量级关系稳定）。
+
+@@ code
+section("实测对比")
+rows = []
+for name, res, calls in [
+    ("ReAct", react, react["model_calls"]),
+    ("Planning", planning, planning["model_calls"]),
+    ("Plan-and-Solve", ps, ps["model_calls"]),
+]:
+    rows.append({
+        "策略": name,
+        "模型调用": calls,
+        "消息条数": len(res["messages"]),
+        "输入 token": count_message_tokens(res["messages"]),
+        "结构化程度": {"ReAct": "中（Thought 文本）", "Planning": "高（Pydantic Plan）", "Plan-and-Solve": "低（自然语言）"}[name],
+    })
+table(rows)
+print("\n注意：Planning 的 token 主要花在“计划文本”上（一次性），ReAct 花在“每轮重复历史”上。")
+print("3 步任务里两者接近；步数一多，差距会迅速拉开——见下一节的外推实验。")
+
+@@ md
+### 规模外推：为什么长任务要换策略
+
+ReAct 每轮都要把**全部历史**重新发给模型，所以总 token ≈ Σ(基础 + 轮次×增量) = **O(n²)**；
+Plan-and-Execute 的模型调用只有"计划"和"汇总"两次，执行阶段不再过模型，所以 ≈ **O(n)**。
+
+这是策略选择的第一个硬指标：**任务步数**。
+
+@@ code
+section("按步数外推（用实测 token 数作为基数）")
+base = count_message_tokens([SystemMessage(REACT_SYSTEM), HumanMessage(TASK)])
+per_round = 170          # 每轮新增（Thought + Action + Observation）的近似 token
+plan_tokens = len(json.dumps(planning["plan"].model_dump(), ensure_ascii=False)) // 2
+
+def react_tokens(n):
+    return sum(base + i * per_round for i in range(1, n + 1))
+
+def planning_tokens(n):
+    return base + plan_tokens + (base + plan_tokens + n * per_round)
+
+table([
+    {"步数 n": n, "ReAct 估算": react_tokens(n), "Planning 估算": planning_tokens(n),
+     "比值": round(react_tokens(n) / planning_tokens(n), 2)}
+    for n in (3, 6, 12, 24)
+])
+print(f"\n基数：基础上下文 {base} tokens，单轮增量约 {per_round} tokens，计划文本约 {plan_tokens} tokens")
+
+@@ md
+## 5. 怎么选：一张决策表
+
+| 场景 | 推荐 | 理由 |
+| --- | --- | --- |
+| 单轮到三轮就能查完的排障 | **ReAct** | 结构简单、证据驱动、出错可回溯 |
+| 步骤已知、需要人工审批计划 | **Planning** | 计划可 review / 可缓存 / 可并行 |
+| 长文档分析、数学推理、多约束规划 | **Plan-and-Solve** | 一次成型，减少往返调用 |
+| 工具多、参数复杂、易误调 | **Planning** + 参数校验 | 计划阶段就能发现"工具不存在" |
+| 高风险写操作（退款/重启） | 任意 + **HITL** | 见 01_08，规划再好在写操作前也该停一下 |
+
+**反模式**：用 ReAct 跑 20 轮以上的长任务（成本爆炸、容易迷失），
+或让 Planning 在计划里硬编码所有参数（计划一错全错，无法自适应）。
+
+@@ md
+## 小结
+
+- **ReAct** 用「Thought / Action / Observation」交替，把"证据"一步步喂回模型；它的成本主要来自**模型调用轮次**。
+- **Planning** 把"想"和"做"分离：先产出可审核的结构化计划（Pydantic `Plan`），再确定性执行，最后汇总。
+- **Plan-and-Solve** 把计划写进解题过程，并加一道**自检 + 修正**，是前两者的折中。
+- 三种策略的差别**不在模型，而在消息序列结构**——这也是"上下文工程"（01_07）的起点。
+- 选择依据：**步骤是否已知、是否需要人审计划、对成本与延迟的容忍度**。
+
+## 练习
+
+1. 给 `react_run` 增加"连续两轮 Observation 高度重复 → 判定打转并提前收敛"的检测逻辑，用死循环脚本验证。
+2. 给 `Plan` 增加 `expected_observation` 字段，在 `plan_then_execute` 中比对"预期 vs 实际"，不匹配时输出告警。
+3. 把三种策略接入 `agent_learning.tokens.estimate_cost`，算一次任务的成本；如果同一任务每天跑 1 万次，选哪个？

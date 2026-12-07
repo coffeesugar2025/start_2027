@@ -1,0 +1,48 @@
+{
+  "work_orders": [
+    {
+      "work_order": "WO-2405-001",
+      "sku": "SKU-1002",
+      "qty": 30,
+      "line": "L3-贴片线",
+      "status": "RUNNING",
+      "started_at": "2024-05-11T08:00:00+08:00",
+      "eta": "2024-05-13T18:00:00+08:00",
+      "yield_rate": 0.965,
+      "alarms": []
+    },
+    {
+      "work_order": "WO-2405-002",
+      "sku": "SKU-1001",
+      "qty": 40,
+      "line": "L1-装配线",
+      "status": "DELAYED",
+      "started_at": "2024-05-09T08:00:00+08:00",
+      "eta": "2024-05-18T12:00:00+08:00",
+      "yield_rate": 0.94,
+      "delay_reason": "关键物料 MCU 缺料，供应商交期从 5-10 推迟到 5-17",
+      "alarms": [
+        {"code": "MAT-SHORT", "level": "WARN", "at": "2024-05-12T07:30:00+08:00"}
+      ]
+    },
+    {
+      "work_order": "WO-2405-003",
+      "sku": "SKU-1004",
+      "qty": 120,
+      "line": "L2-电机线",
+      "status": "QUALITY_HOLD",
+      "started_at": "2024-05-03T08:00:00+08:00",
+      "eta": "2024-05-11T18:00:00+08:00",
+      "yield_rate": 0.912,
+      "delay_reason": "批次电机振动值超差，质检冻结 14 台",
+      "alarms": [
+        {"code": "QC-VIBRATION", "level": "ERROR", "at": "2024-05-09T15:10:00+08:00"}
+      ]
+    }
+  ],
+  "lines": [
+    {"line": "L1-装配线", "capacity_per_day": 60, "status": "RUNNING", "utilization": 0.92},
+    {"line": "L2-电机线", "capacity_per_day": 150, "status": "QUALITY_HOLD", "utilization": 0.55},
+    {"line": "L3-贴片线", "capacity_per_day": 80, "status": "RUNNING", "utilization": 0.88}
+  ]
+}

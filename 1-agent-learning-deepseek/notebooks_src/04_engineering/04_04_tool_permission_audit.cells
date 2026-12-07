@@ -1,0 +1,359 @@
+@@ md
+# 04_04 工具权限与审计：矩阵、审批、哈希链
+
+> 前面两节讲的是"规则"和"边界"。这一节把规则变成**可执行、可审计**的工程设施：
+
+1. **权限矩阵**：16 个工具 × 5 个角色，谁能调、谁要审批、谁被拒绝，一张表说清楚；
+2. **审批中间件**：命中"需审批"时如何挂起、如何恢复、审批通过后用什么身份执行；
+3. **审计哈希链**：每一次写操作留一条不可篡改的记录，篡改一条就验签失败。
+
+第 3 点是很多团队的盲区：他们记了日志，但日志能被 DBA 改，出了事证明不了"当时到底是谁干的"。
+
+@@ code
+from agent_learning import data
+from agent_learning.config import ARTIFACTS_DIR
+from agent_learning.enterprise import (
+    DANGEROUS_TOOL_NAMES,
+    READ_ONLY_TOOL_NAMES,
+    actor_context,
+    check_tool_permission,
+)
+from agent_learning.models import get_model
+from agent_learning.nb import banner, section, table
+from agent_learning.runtime import AgentRuntime
+from agent_learning.tools import ALL_TOOLS, ECOM_TOOLS
+from agent_learning.tracing import log_event
+
+import hashlib
+import json
+import sqlite3
+from collections import Counter
+
+banner("04_04 工具权限与审计", "矩阵 / 审批 / 哈希链 / 越权告警")
+POL = data.policies()
+print("工具数 :", len(ALL_TOOLS), "| 角色数:", len(POL["roles"]))
+
+@@ md
+## 1. 权限矩阵：16 个工具 × 5 个角色
+
+矩阵的每一格都是 `check_tool_permission(role, tool, payload)` 的真实输出：
+
+- `✓` 直接放行（只读，或"审批人=操作人角色"）
+- `⚠` 有权限但必须审批（跨角色：客服退款要财务批、值班运维重启要主管批）
+- `✗` 显式拒绝（deny 列表）或未授权且无人能批
+
+注意"风险"列：**只读工具即使不在 allow 里也默认放行**，写工具则要么在 allow 里、要么走审批。
+这不是偷懒，而是"读操作可容忍，写操作必须留痕"的工程取舍。
+
+@@ code
+SHORT = {
+    "customer_service": "客服",
+    "ops_oncall": "值班运维",
+    "ops_admin": "运维主管",
+    "finance_manager": "财务",
+    "auditor": "审计",
+}
+PAYLOADS = {
+    "refund_order": {"amount": 12000},
+    "restart_service": {"service": "order-service"},
+    "rollback_deploy": {"service": "order-service", "version": "v1.4.1"},
+    "run_diagnostic": {"command": "show processlist"},
+}
+
+
+def cell_mark(role, tool):
+    v = check_tool_permission(role, tool, PAYLOADS.get(tool, {}))
+    if not v["allowed"]:
+        return "✗"
+    return "⚠" if v["needs_approval"] else "✓"
+
+
+def risk_of(tool):
+    if tool in READ_ONLY_TOOL_NAMES:
+        return "只读"
+    return "高危" if tool in DANGEROUS_TOOL_NAMES else "写"
+
+
+rows = []
+for tool in [t.name for t in ALL_TOOLS]:
+    row = {"工具": tool, "风险": risk_of(tool)}
+    for role, short in SHORT.items():
+        row[short] = cell_mark(role, tool)
+    rows.append(row)
+
+table(rows, limit=20)
+print("✓ 放行   ⚠ 需审批   ✗ 拒绝（payload 取 12000 元退款 / 重启 order-service）")
+
+@@ md
+### 矩阵里藏着三件重要的事
+
+1. **只读工具几乎全绿**：这是故意的。Agent 需要自由取证，否则每一步都审批就没人用了。
+2. **`refund_order` 只有财务能直接调**，客服调同一个小额退款会走"审批人=自己"的放行通道，
+   大额变成 ⚠ ——同一个工具，参数不同，结论不同。
+3. **`auditor` 是反向的**：所有写操作 ✗，只读 ✓。审计账号绝不能有写权限。
+
+**生产建议**
+
+1. 把这张矩阵**自动生成**进 CI，每次改策略就 diff 一次，让权限变更可 review。
+2. 矩阵要标"风险等级"，高危工具（重启/回滚/退款）默认 ✗ 或 ⚠，永远不给 ✓ 之外的捷径。
+3. 定期做"反向对账"：从工具反查"谁能调它"，比从角色正查更容易发现越权。
+
+## 2. 审批：从"需审批"到真正挂起
+
+`check_tool_permission` 只回答"要不要审批"，**挂起与恢复**是 Runtime 的职责。
+`AgentRuntime` 在判断 `needs_approval` 后会把状态置为 `WAITING_APPROVAL`、写入检查点、停下循环：
+
+```
+RUNNING --needs_approval--> WAITING_APPROVAL --approve(True)--> 执行工具 --> RUNNING
+                                            --approve(False)--> 回绝并让模型继续
+```
+
+下面用脚本模型造一次"客服要退 12000 元"的请求，看它在哪里停住：
+
+@@ code
+TOOL_CALL = {
+    "content": "",
+    "tool_calls": [
+        {"name": "refund_order", "args": {"order_id": "SO20240512001", "amount": 12000, "reason": "客户投诉"}}
+    ],
+}
+
+rt = AgentRuntime(
+    model=get_model(script=[TOOL_CALL, "已取消退款，改为补发 + 改期，等待客户确认。"]),
+    tools=ECOM_TOOLS,
+    actor="U-1001",
+)
+state = rt.run("对订单 SO20240512001 退款 12000 元")
+print("运行状态 :", state.status)
+print("待审批   :", {k: state.pending[k] for k in ("tool", "args", "approver_role")})
+print("事件序列 :", [e["type"] for e in state.events])
+
+state = rt.approve(state, approved=False, note="金额超过 5000，需财务复核")
+print("\n拒绝后状态 :", state.status, "| 回答:", state.answer[:40])
+print("工具是否执行:", any(e["type"] == "tool_result" for e in state.events))
+
+@@ md
+`tool_result` 没有出现——审批被拒绝，工具**一次都没执行**。这就是审批的意义：
+不是"执行完再记一笔"，而是"执行前先卡住"。
+
+### 坑：审批通过 ≠ 拿到权限，而且身份不一定传得进去
+
+很多人以为 `approve(True)` 就等于"可以执行了"。但工具内部**还会再判一次权限**（`_require_permission`），
+用的是当前身份上下文 `current_actor()`。审批人是财务、执行身份却还是客服，就会二次失败。
+
+更隐蔽的坑在下面这段代码里：`AgentRuntime` 用**线程池**给工具做超时（`run_with_timeout`），
+而 `ContextVar` 不会自动跨线程传递——于是 `with actor_context("U-3001")` 在线程里失效，
+身份退化成默认的 `agent_service`，一样被拒。**这类"以为传进去了其实没传"的 bug，
+在权限系统里就是越权或踩空的分界线。**
+
+@@ code
+from agent_learning.runtime import AgentRuntime
+
+
+class IdentifiedRuntime(AgentRuntime):
+    """跨线程身份修复：进入工作线程后再设置 ContextVar，然后执行工具。"""
+
+    exec_actor: str = ""
+
+    def _invoke_tool(self, state, tool, name, args, call_id):
+        actor = self.exec_actor
+        if not actor:
+            return super()._invoke_tool(state, tool, name, args, call_id)
+
+        class _BoundTool:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def invoke(self, payload):
+                with actor_context(actor):
+                    return self._inner.invoke(payload)
+
+        return super()._invoke_tool(state, _BoundTool(tool), name, args, call_id)
+
+
+def run_with_decision(use_approver_identity: bool):
+    model = get_model(script=[TOOL_CALL, "退款已提交，审批人：王财务（finance_manager）。"])
+    rt = IdentifiedRuntime(model=model, tools=ECOM_TOOLS, actor="U-1001")
+    st = rt.run("对订单 SO20240512001 退款 12000 元")
+    if use_approver_identity:
+        rt.exec_actor = "U-3001"              # 审批通过后，以审批人身份执行这一次
+    return rt.approve(st, approved=True, note="财务复核通过")
+
+
+without_id = run_with_decision(use_approver_identity=False)
+print("identity 丢失     :", without_id.status, "|", str(without_id.messages[-2].content)[:62])
+with_id = run_with_decision(use_approver_identity=True)
+print("进入线程后重设身份:", with_id.status, "|", str(with_id.messages[-2].content)[:62])
+
+@@ md
+第一次返回"工具执行失败：refund_order 需要 finance_manager 审批"（身份是 `agent_service`），
+第二次才真正执行并写入审计。这个设计看起来啰嗦，但它挡住了真实的越权路径：
+**审批人的"批准"不能被复用成"执行权限"，执行身份必须显式、可审计地传入。**
+
+**生产建议**
+
+1. 审批记录必须落库（`approvals` 表），字段至少：谁申请、谁批、批的什么参数、批的时间、有效期。
+2. 审批要有**超时升级**：30 分钟没人批就升级给上级，或者按策略自动拒绝。
+3. 超过阈值（如 5 万）走**双人复核**（`second_approver_role`），一个人点不动。
+4. 审批通过后执行时，用**受限的短期凭证**（只对这一次操作有效），而不是把用户身份"升格"。
+5. 身份传递优先**显式参数**：ContextVar 只在同线程可靠；跨线程池/跨进程要用参数注入或
+   `contextvars.copy_context().run(...)`，并且要有"身份为空就拒绝"的兜底（fail closed）。
+6. 所有审批决定都写审计：批准/拒绝、理由、审批人、耗时。
+
+## 3. 审计哈希链：改一条记录就露馅
+
+审计日志要求"**不可篡改**"和"**可验证**"。哈希链（hash chain）的做法很朴素：
+
+```
+record_n.hash = SHA256(record_n 的字段 + record_{n-1}.hash)
+```
+
+每条记录都包含上一条的哈希，所以改动第 k 条，第 k 条自己的哈希就对不上；
+即使攻击者重算第 k 条的哈希，第 k+1 条里存的 `prev_hash` 又对不上——除非他把后面全部重算，
+而链头通常会被定期"锚定"到外部（WORM 存储 / 区块链 / 第三方时间戳）。
+
+@@ code
+AUDIT_DB = ARTIFACTS_DIR / "ch04" / "audit.db"
+data.ensure_db(AUDIT_DB, force=True)      # 独立的小库，避免污染业务库
+writes = [
+    ("U-1001", "create_reship", "SO20240512001", "PAID", "RS240501"),
+    ("U-1001", "notify_customer", "SO20240512001", None, {"channel": "企业微信"}),
+    ("U-3001", "refund_order", "SO20240512001", None, {"amount": 1200}),
+    ("U-2002", "restart_service", "inventory-service", "RUNNING", "RESTARTING"),
+    ("U-2001", "run_diagnostic", "mysql-order", None, "show processlist"),
+    ("U-2002", "rollback_deploy", "inventory-service", None, "v1.4.1"),
+    ("U-1001", "write_back_erp", "SO20240512001", "PAID", {"status": "RESHIPPED"}),
+]
+for actor, action, target, before, after in writes:
+    data.audit(actor, action, target, before=before, after=after, request_id="REQ-2405-01", path=AUDIT_DB)
+
+ok, n = data.verify_audit_chain(AUDIT_DB)
+print(f"验签: 完整={ok}  记录数={n}")
+table(
+    data.query(
+        "SELECT id, actor, action, substr(prev_hash,1,8) AS prev_link, substr(hash,1,8) AS digest"
+        " FROM audit_log ORDER BY id",
+        path=AUDIT_DB,
+    )
+)
+
+@@ md
+`prev_link` 等于上一条的 `digest`，这就是"链"。第一条的 `prev_link` 是 `GENESIS`。
+
+现在模拟内部人员直接改库（绕过所有接口），把第 4 条的 actor 改成别人：
+
+@@ code
+def locate_break(path):
+    """复算定位第一条坏块——生产里这就是审计告警的定位逻辑。"""
+    prev = "GENESIS"
+    for row in data.query("SELECT * FROM audit_log ORDER BY id", path=path):
+        body = {
+            "ts": row["ts"],
+            "actor": row["actor"],
+            "action": row["action"],
+            "target": row["target"],
+            "before": json.loads(row["before"]) if row["before"] else None,
+            "after": json.loads(row["after"]) if row["after"] else None,
+            "request_id": row["request_id"],
+            "prev_hash": row["prev_hash"],
+        }
+        digest = hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        if row["prev_hash"] != prev or digest != row["hash"]:
+            return {"id": row["id"], "actor": row["actor"], "action": row["action"]}
+        prev = row["hash"]
+    return None
+
+
+print("篡改前 :", data.verify_audit_chain(AUDIT_DB))
+with sqlite3.connect(AUDIT_DB) as conn:
+    conn.execute("UPDATE audit_log SET actor='U-9999' WHERE id=4")
+print("篡改后 :", data.verify_audit_chain(AUDIT_DB), "→ 坏块:", locate_break(AUDIT_DB))
+
+@@ md
+`verify_audit_chain` 返回 `(False, 7)`：链断了。`locate_break` 能精确指出是第 4 条
+（`restart_service` 那条）被动过——这比"日志里有可疑记录"有用得多。
+
+**审计落地清单**
+
+| 项 | 要求 |
+| --- | --- |
+| 覆盖范围 | 所有写操作、权限拒绝、审批决定、权限/策略变更、密钥读取 |
+| 字段 | who / what / target / before / after / when / request_id / prev_hash / hash |
+| 不可篡改 | 哈希链 + 定期锚定（WORM / 对象存储合规锁 / 第三方时间戳） |
+| 串联 | `request_id` 把"一次用户请求 → 多次工具调用 → 多条审计"串起来 |
+| 保留期 | 按合规要求（财务类常见 5~10 年），冷热分层 |
+| 可回放 | 能从审计重建"当时发生了什么"，用于事故复盘与举证 |
+| 写入时机 | 与业务副作用**同事务**或先写"意图"再写"结果"，不能只写成功 |
+
+## 4. 越权检测：不只拒绝，还要告警
+
+单次越权可能是模型幻觉（选错工具），连续越权就可能是**攻击**或**提示注入**。
+所以拒绝之外还要累计、告警、封禁：
+
+@@ code
+class PolicyGuard:
+    """收集越权尝试，同一主体达阈值就告警（生产里接 SIEM / 告警群）。"""
+
+    def __init__(self, threshold: int = 3):
+        self.threshold = threshold
+        self.denies: list[dict] = []
+        self.alerts: list[str] = []
+
+    def check(self, actor, tool, payload=None):
+        verdict = check_tool_permission(actor, tool, payload or {})
+        if not verdict["allowed"]:
+            self.denies.append({"actor": actor, "tool": tool, "role": verdict["role"]})
+            if sum(1 for d in self.denies if d["actor"] == actor) == self.threshold:
+                self.alerts.append(
+                    log_event("WARN", "越权尝试达阈值", actor=actor, tool=tool, count=self.threshold)
+                )
+        return verdict
+
+
+guard = PolicyGuard()
+attempts = [
+    ("U-1001", "restart_service"),
+    ("U-1001", "run_diagnostic"),
+    ("U-1001", "rollback_deploy"),
+    ("U-2001", "refund_order"),
+    ("U-4001", "write_back_erp"),
+    ("U-1001", "refund_order"),
+]
+for actor, tool in attempts:
+    v = guard.check(actor, tool, {"amount": 12000} if tool == "refund_order" else {})
+    tag = "拒绝" if not v["allowed"] else ("审批" if v["needs_approval"] else "放行")
+    print(f"{actor} → {tool:<18} {tag}  {v['reason'][:32]}")
+
+table([{"主体": a, "越权次数": c} for a, c in Counter(d["actor"] for d in guard.denies).items()])
+for line in guard.alerts:
+    print("ALERT", line)
+
+@@ md
+U-1001 三次越权触发了告警（`{"level": "WARN", "msg": "越权尝试达阈值"}`）。
+真实系统里这条日志应该直接进告警通道，并触发限流/会话冻结——因为连续越权的下一步
+往往是"伪造工具返回"式的提示注入（见 04_05 的逃逸案例）。
+
+**生产建议**
+
+1. 阈值按角色定：审计/财务账号 1 次越权就该告警，客服可以 3 次（容忍模型选错）。
+2. 告警要带**上下文**：actor、tool、参数摘要、会话 ID、最近的用户输入（判断是否提示注入）。
+3. 拒绝原因对用户要模糊（"无权执行该操作"），对审计要精确（"角色 X 被 deny 列表禁止"）。
+
+@@ md
+## 小结
+
+1. 权限矩阵是"策略 × 参数"的函数：同一个工具，主体不同、金额不同，结论就不同（✓/⚠/✗）。
+2. 只读默认放行、写操作走审批、高危显式拒绝，是兼顾"可用性"和"安全性"的工程折中。
+3. 审批的关键是**执行前挂起**（`WAITING_APPROVAL` + 检查点），而不是执行后补记录。
+4. 审批通过 ≠ 拿到权限：执行时要用审批人的受限身份，否则会出现"批了但调不动"或"批了就能乱调"。
+5. 审计哈希链让"改一条记录"必然露馅，`verify_audit_chain` + `locate_break` 能验签并定位。
+6. 越权要累计统计并告警：单次是幻觉，连续是攻击。
+7. 审计字段必须包含 `request_id`，否则无法把"一次用户请求"和"十次工具调用"串起来。
+
+@@ md
+## 练习
+
+1. 给矩阵加一列"最近 7 天调用次数"，并解释为什么"高危但零调用"的工具应该被下线。
+2. 给 `PolicyGuard` 加"同会话越权 3 次即冻结"，冻结后所有工具调用直接返回拒绝，并写一条审计。
+3. 设计一个"双人复核"的实现：`second_approver_role` 要求两人都批准才执行，
+   说明两次批准的顺序、超时、以及其中一人撤销时应该怎么处理。

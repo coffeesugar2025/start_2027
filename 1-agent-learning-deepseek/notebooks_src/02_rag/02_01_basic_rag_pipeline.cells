@@ -1,0 +1,367 @@
+@@ md
+# 02_01 最小可用 RAG 流水线：解析 → 切分 → Embedding → 检索 → 生成
+
+> **本章目标**：不依赖任何向量数据库、不依赖真实 LLM，先跑通一条**完整**的 RAG（Retrieval-Augmented Generation，检索增强生成）链路，
+> 并且每个环节都拿真实数据、真实指标说话。
+
+RAG 的本质是「**先查资料，再回答问题**」。工业界把它拆成八步：
+
+```
+文档 → ①解析(front matter/metadata) → ②切分(chunking) → ③Embedding → 存入向量库
+                                                                    ↓
+用户问题 → ③'Embedding → ④检索(top-k) → ⑤拼上下文(context) → ⑥生成(LLM) → ⑦引用(citation) → ⑧评估
+```
+
+本 Notebook 覆盖 ①②③④⑤⑥⑦，⑧ 的指标体系在 `02_03`、`02_07`、`06_03` 展开。
+
+> 离线模式下 Embedding 用 `HashingEmbeddings`（字符 n-gram 哈希向量），生成用 `rag.extractive_answer`（抽取式兜底）。
+> 二者都不是生产方案，但它们让**链路、指标、接口**全部可运行、可复现；换真实模型只需改一行。
+@@ code
+from agent_learning.config import settings
+from agent_learning.models import describe, get_embeddings, get_model
+from agent_learning.nb import banner, section, table
+from agent_learning import data
+
+from agent_learning.rag import (
+    HybridIndex,
+    citations,
+    extractive_answer,
+    format_context,
+    lexical_overlap,
+    mrr,
+    ndcg_at_k,
+    recall_at_k,
+    split_documents,
+)
+
+banner("02_01 最小可用 RAG 流水线", "解析 → 切分 → Embedding → 检索 → 拼上下文 → 生成 → 引用")
+print(describe(get_model()))
+@@ md
+## 1. 解析：front matter 就是 metadata
+
+`data/kb/*.md` 与 `data/ops/kb/*.md` 一共 **11 份**带 YAML front matter 的文档。`data.load_documents()` 会把
+front matter 解析成 `Document.metadata`，正文作为 `page_content`。
+
+这些字段不是装饰，而是 RAG 的**控制面**：
+
+| 字段 | 示例 | 在 RAG 里干什么 |
+| --- | --- | --- |
+| `doc_id` | `SOP-REFUND-QUALITY` | 引用的最小单位、评测的金标、版本去重键 |
+| `version` | `4.1` | 版本去重（同 doc 取最新），见 `02_04` |
+| `acl` | `[customer_service, finance, ...]` | 权限过滤，检索前必须裁剪，见 `02_02`/`02_04` |
+| `scope` | `ecom` / `ops` | 业务域隔离（电商 vs 运维） |
+| `source` | `kb/sop_refund_quality.md` | 溯源到文件，支撑「点开原文」 |
+| `updated_at` | `2024-05-06` | 时效性排序 / 过期告警 |
+@@ code
+docs = data.load_documents(scope="all")
+section("解析结果：11 份文档")
+
+table(
+    [
+        {
+            "doc_id": d.metadata["doc_id"],
+            "title": d.metadata["title"][:18],
+            "ver": d.metadata["version"],
+            "scope": d.metadata["scope"],
+            "chars": len(d.page_content),
+            "acl": ",".join(d.metadata["acl"])[:24],
+        }
+        for d in docs
+    ]
+)
+
+total_chars = sum(len(d.page_content) for d in docs)
+print(f"\n共 {len(docs)} 份文档，正文合计 {total_chars} 字符，平均 {total_chars / len(docs):.0f} 字符")
+print(f"电商文档 {sum(1 for d in docs if d.metadata['scope'] == 'ecom')} 份，"
+      f"运维文档 {sum(1 for d in docs if d.metadata['scope'] == 'ops')} 份")
+@@ md
+## 2. 切分（chunking）：三种策略，三种代价
+
+为什么要切？—— Embedding 与上下文都有长度上限；检索粒度必须**小于**文档，否则一次命中就把整篇塞进上下文，既贵又吵。
+
+| 策略 | 原理 | 优点 | 缺点 |
+| --- | --- | --- | --- |
+| `recursive` | 按 `\n\n → \n → 。 → ； → ，` 递归回退，尽量在语义边界断开，带 overlap | 长度均匀，跨段落语义完整 | 可能把「标题 + 正文」切开 |
+| `by_heading` | 按 Markdown `#/##/###` 标题切 | 结构对齐，天然带小节语义 | 块长差异大，碎片多 |
+| `fixed` | 每 500 字符硬切 | 可预测、可并行、实现最简 | **无视语义边界**，会切断标题、单词、表格行 |
+
+切分是 RAG 里「最便宜也最值钱」的调参点：换策略不改一行模型代码，召回、成本、上下文质量都会变。
+@@ code
+CHUNK_SIZE, OVERLAP = 500, 80
+
+section("三种切分策略的统计对比")
+chunks_by_strategy, stats = {}, []
+for strategy in ("recursive", "by_heading", "fixed"):
+    chunks = split_documents(docs, CHUNK_SIZE, OVERLAP, strategy)
+    chunks_by_strategy[strategy] = chunks
+    lens = [len(c.page_content) for c in chunks]
+    avg = sum(lens) / len(lens)
+    stats.append(
+        {
+            "strategy": strategy,
+            "chunks": len(chunks),
+            "avg_len": round(avg, 1),
+            "min_len": min(lens),
+            "max_len": max(lens),
+            "std": round((sum((x - avg) ** 2 for x in lens) / len(lens)) ** 0.5, 1),
+        }
+    )
+table(stats)
+print("\n块长越均匀 ≠ 切得越好：fixed 的标准差最大，因为它完全不看内容边界。")
+@@ md
+### 2.1 结构完整性：硬切会把什么东西切坏？
+
+块长均匀只是「长度」指标。真正要命的是**结构断裂**。下面三个规则都很廉价，但抓的都是上游事故：
+
+1. `starts_continuation`：块首是 `.`、`、`、`，` —— 说明上一块的句子/标题被拦腰截断，本块从半句开始；
+2. `starts_mid_word`：块首是小写英文，且上一块以英文字母结尾 —— **单词被切成两半**（真实案例：`inventory-se` / `rvice`）；
+3. `broken_table_row`：块尾停在 `|` 但不在 ` |` —— **表格被切在行中间**。
+
+这些坏块对检索的伤害是隐性的：Embedding 仍然算得出向量，但模型读到的是残句，答案自然歪。
+@@ code
+def structural_defects(chunks):
+    """统计三类结构断裂，返回 (计数字典, 样例列表)。"""
+    counts = {"starts_continuation": 0, "starts_mid_word": 0, "broken_table_row": 0}
+    samples = []
+    for i, chunk in enumerate(chunks):
+        text = chunk.page_content
+        head, tail = text.lstrip(), text.rstrip()
+        if head[:1] in ".、，。；：)）":
+            counts["starts_continuation"] += 1
+            samples.append(("块首是标点", head[:28]))
+        elif i > 0 and head[:1].islower() and chunks[i - 1].page_content.rstrip()[-1:].isalpha():
+            counts["starts_mid_word"] += 1
+            samples.append(("单词被切断", head[:28]))
+        if tail.endswith("|") and not tail.endswith(" |"):
+            counts["broken_table_row"] += 1
+            samples.append(("表格行被切断", tail[-24:]))
+    return counts, samples
+
+
+section("结构断裂统计")
+rows = []
+for strategy, chunks in chunks_by_strategy.items():
+    counts, samples = structural_defects(chunks)
+    rows.append({"strategy": strategy, "chunks": len(chunks), **counts, "sample": samples[0][1] if samples else "-"})
+table(rows)
+
+section("案例：RB-DB-POOL 的块边界对比")
+for strategy in ("by_heading", "fixed"):
+    for chunk in chunks_by_strategy[strategy]:
+        if chunk.metadata["doc_id"] == "RB-DB-POOL" and chunk.metadata["chunk_index"] in (0, 1, 2):
+            print(f"[{strategy}] #{chunk.metadata['chunk_index']} 首={chunk.page_content[:22]!r} 尾={chunk.page_content[-16:]!r}")
+@@ md
+## 3. 检索效果：切分策略会直接改变召回
+
+只看统计数字会误判，真正要问的是：**同一批问题，哪种切分能把正确文档捞出来？**
+
+用 `data.golden("rag_qa")` 的 12 道题（每题标注 `gold_doc_ids`），对三种切分分别建索检索，计算：
+
+| 指标 | 定义 | 看什么 |
+| --- | --- | --- |
+| `recall@4` | 前 4 条里命中的金标文档数 / 金标总数 | 有没有「查不到」 |
+| `precision@4` | 前 4 条里命中数 / 4 | 上下文里有多少噪声 |
+| `MRR` | 第一个命中结果的倒数排名 | 正确答案排第几 |
+| `nDCG@4` | 折扣累计增益 / 理想增益 | 整体排序质量 |
+
+> 12 道题、11 份文档：样本很小，指标波动大。这里的目标是**建立评测习惯**，而不是刷到 1.0。
+@@ code
+qa = data.golden("rag_qa")
+print(f"评测集：{len(qa)} 道题，平均每题 {sum(len(q['gold_doc_ids']) for q in qa) / len(qa):.2f} 份金标文档")
+
+
+def evaluate(index, k=4):
+    rows = []
+    for item in qa:
+        got = [d.metadata["doc_id"] for d in index.search(item["question"], k=k, mode="hybrid")]
+        rows.append(
+            {
+                "recall": recall_at_k(got, item["gold_doc_ids"], k),
+                "mrr": mrr(got, item["gold_doc_ids"]),
+                "ndcg": ndcg_at_k(got, item["gold_doc_ids"], k),
+            }
+        )
+    return {key: round(sum(r[key] for r in rows) / len(rows), 3) for key in rows[0]}
+
+
+embeddings = get_embeddings()
+print(f"Embedding 实例：{type(embeddings).__name__}（在线模式会自动换成真实向量模型）")
+
+section("同一评测集，三种切分的检索质量")
+indexes = {}
+rows = []
+for strategy, chunks in chunks_by_strategy.items():
+    idx = HybridIndex(docs=docs, embeddings=embeddings, chunk_size=CHUNK_SIZE,
+                      chunk_overlap=OVERLAP, strategy=strategy)
+    indexes[strategy] = idx
+    rows.append({"strategy": strategy, "chunks": len(chunks), **evaluate(idx)})
+table(rows)
+print("\n块越碎，同样 k 的『文档召回』未必更好——碎片会挤占其它文档的名额。")
+@@ md
+## 4. Embedding：把「文字」变成「可比的距离」
+
+检索的核心是一句假设：**语义相近的文本，向量也相近**。
+
+- 离线：`HashingEmbeddings(dim=384)`，字符 bigram 哈希 + L2 归一化。它捕捉的是**词面重合**，
+  所以本节指标主要反映「切分 + 词面」，不代表真实语义模型的上限。
+- 在线：`get_embeddings()` 自动切到 `text-embedding-3-small`（OpenAI）或 `text-embedding-004`（Gemini），
+  接口完全一致（`embed_documents` / `embed_query`）。
+
+> 生产里 Embedding 模型是**一次性选型、长期锁定**的：换模型意味着全量重建索引，且新旧向量不可混用。
+@@ code
+index = indexes["recursive"]
+print(f"索引就绪：{len(index.chunks)} 个 chunk，向量维度 {len(embeddings.embed_query('测试'))}")
+
+question = "退款超过 50000 元需要谁审批？"
+section(f"向量检索 top-4：{question}")
+for rank, (doc, score) in enumerate(index.vector_search(question, k=4), start=1):
+    print(f"[{rank}] cos={score:.3f}  {doc.metadata['doc_id']} v{doc.metadata['version']}")
+    print(f"    {doc.page_content.strip().splitlines()[0][:66]}")
+@@ md
+## 5. 拼上下文 → 生成：检索对了，生成也可能答歪
+
+检索到的 `Document` 不能直接丢给模型，要经过**上下文工程**：
+
+1. **编号** `[1] [2] ...`：让模型能引用；
+2. **带标题与 doc_id**：模型更容易判断这段话来自哪份 SOP；
+3. **长度预算**：`format_context(max_chars=3000)` 截断，避免撑爆上下文窗口；
+4. **去重**：`HybridIndex.search(dedupe=True)` 保证一个文档最多占 `per_doc` 个名额。
+
+下面用同一套 `generate()` 跑两个问题：一个答案在**正文**，一个答案在**表格**。
+抽取式兜底只抽正文句子（它跳过 `|` 开头的表格行），所以第二个问题会「检索对了、答歪了」——
+这正是 RAG 排障时最经典的场景：**必须把检索质量和生成质量分开度量**。
+@@ code
+PROMPT_TEMPLATE = """你是企业知识库问答助手。请严格依据【参考资料】回答问题。
+
+【参考资料】
+{context}
+
+【问题】{question}
+
+要求：
+1. 只使用参考资料中的事实，不使用常识补充；
+2. 每个结论后用 [编号] 标注来源，例如 [1]；
+3. 资料不足时直接回答「资料不足，无法回答」，不要猜测；
+4. 涉及金额/时限/审批人时，必须原样引用数字与角色名。"""
+
+
+def build_prompt(question: str, docs) -> str:
+    return PROMPT_TEMPLATE.format(context=format_context(docs, max_chars=3000), question=question)
+
+
+def generate(question: str, docs):
+    """返回 (答案, prompt)。离线走抽取式，在线走真实 LLM —— 上层调用完全一致。"""
+    prompt = build_prompt(question, docs)
+    if settings.offline:
+        return extractive_answer(question, docs, max_sentences=3), prompt
+    return str(get_model("fast").invoke(prompt).content).strip(), prompt
+
+
+DEMO = ["净缺口怎么计算？", "退款超过 50000 元需要谁审批？"]
+results = {}
+for q in DEMO:
+    hits = index.search(q, k=4, mode="hybrid")
+    answer, prompt = generate(q, hits)
+    results[q] = {"hits": hits, "answer": answer, "prompt": prompt}
+    print(f"\n问题：{q}")
+    print(f"命中：{[d.metadata['doc_id'] for d in hits]}")
+    print(f"答案：{answer[:180]}")
+
+q_table = DEMO[1]
+print("\n诊断：上下文里有没有那条表格？", "| > 50000 元 |" in results[q_table]["prompt"])
+print("诊断：答案里有没有『财务总监』？  ", "财务总监" in results[q_table]["answer"])
+print("→ 检索命中（上下文含正确答案），生成失败（抽取式跳过表格行）。换真实 LLM 即可修复，但必须先用指标定位到这一层。")
+@@ md
+### 5.1 引用（citation）：让答案可核验
+
+RAG 与「模型胡说」的分界线就是**引用**。企业场景里，用户点开引用要能看到原文那一段。
+
+引用需要两层信息：
+
+- `doc_id / title / version / source`：定位到文档（`rag.citations()` 直接给出）；
+- **句子级归属**：这句话到底来自哪一份文档。在线模型由 `[编号]` 给出；离线用词面重合度回查。
+
+`attribute()` 把每个答案句子归到最相似的文档，重叠度过低就标记「无依据」——这是成本最低的幻觉预警（完整版见 `02_07`）。
+注意用的是**覆盖率**（句子特征被文档覆盖的比例）而不是 Jaccard：Jaccard 对「短句 vs 长文档」天然偏低，
+会把真来源也判成无依据，这是自己做引用校验时最容易踩的坑。
+
+**换成真实 LLM 只改 `generate()` 内部一个分支**：
+
+```python
+answer = get_model("fast").invoke(prompt).content          # 在线：真实生成
+# 想强约束引用，用结构化输出：
+class CitedAnswer(BaseModel):
+    answer: str
+    used: list[int]     # 引用了哪些编号
+    enough: bool        # 资料是否足够
+cited = get_model("fast").with_structured_output(CitedAnswer).invoke(prompt)
+```
+@@ code
+import re
+
+from agent_learning.offline import bigrams
+
+
+def split_sentences(text: str):
+    return [s.strip() for s in re.split(r"(?<=[。！？；])", text) if len(s.strip()) > 6]
+
+
+def containment(sentence: str, text: str) -> float:
+    """句子特征被文本覆盖的比例。比 Jaccard 公平：不会被长文档「稀释」。"""
+    feats = set(bigrams(sentence))
+    return len(feats & set(bigrams(text))) / max(len(feats), 1)
+
+
+def attribute(answer: str, docs, threshold: float = 0.5):
+    rows = []
+    for sentence in split_sentences(answer):
+        best_doc, best_score = "-", 0.0
+        for doc in docs:
+            score = containment(sentence, doc.page_content)
+            if score > best_score:
+                best_doc, best_score = doc.metadata["doc_id"], score
+        rows.append(
+            {
+                "sentence": sentence[:32],
+                "doc_id": best_doc,
+                "support": round(best_score, 2),
+                "verdict": "有依据" if best_score >= threshold else "⚠ 无依据",
+            }
+        )
+    return rows
+
+
+q1 = DEMO[0]
+section("引用表（citations）")
+table(citations(results[q1]["hits"]), columns=["index", "doc_id", "title", "version"])
+
+section("句子级归属")
+table(attribute(results[q1]["answer"], results[q1]["hits"]))
+
+section("链路体检")
+checks = {
+    "文档解析完整": len(docs) == 11,
+    "三种切分均非空": all(len(v) > 0 for v in chunks_by_strategy.values()),
+    "索引块数与切分一致": len(index.chunks) == len(chunks_by_strategy["recursive"]),
+    "检索命中金标": "SOP-INVENTORY-SHORTAGE" in [d.metadata["doc_id"] for d in results[q1]["hits"]],
+    "答案非空": len(results[q1]["answer"]) > 10,
+    "引用与命中一致": [c["doc_id"] for c in citations(results[q1]["hits"])]
+    == [d.metadata["doc_id"] for d in results[q1]["hits"]],
+}
+for name, ok in checks.items():
+    print(f"{'✅' if ok else '❌'} {name}")
+assert all(checks.values()), "流水线体检未通过"
+@@ md
+## 小结
+
+1. **RAG 是流水线，不是模型**：解析 → 切分 → Embedding → 检索 → 拼上下文 → 生成 → 引用，任何一环掉链子，答案都会错，而且错得很自信。
+2. **切分策略是最高性价比的调参点**：`recursive` 长度均匀、`by_heading` 结构清晰但碎片多、`fixed` 可预测却会切断标题/单词/表格行（本例 `fixed` 把 `inventory-service` 切成 `inventory-se` + `rvice`）。要用评测集选，别凭感觉。
+3. **metadata 是控制面**：`doc_id` 支撑引用与评测，`version` 支撑去重，`acl` 支撑权限，`scope` 支撑业务隔离。没有 metadata 的 RAG 进不了企业。
+4. **检索正确 ≠ 生成正确**：本例第二个问题检索命中、上下文含正确答案，但抽取式生成漏掉表格行。排障必须先分层度量（`recall@k` 好但答案错 → 问题在生成，不在检索）。
+5. **引用是可信度的最低门槛**：句级归属 + 低重叠告警，成本极低，却能挡掉大部分「上下文里根本没这句」的幻觉。
+
+## 练习
+
+1. 把 `CHUNK_SIZE` 依次改成 200 / 500 / 1000，用 `evaluate()` 记录三种策略的 `recall@4` 与 `nDCG@4`，画出「块长—召回」曲线，并解释拐点出现的原因。
+2. 写一个「表格感知切分」本地函数：遇到 `| --- |` 表格整块保留、不与正文混切，再用 `structural_defects()` 验证 `broken_table_row` 是否归零。
+3. 在 `PROMPT_TEMPLATE` 里加入「如果不同文档冲突，请指出冲突并分别引用」，然后人为修改一份文档的金额阈值，观察答案与引用如何变化（提示：`02_04` 有现成的 v1→v2 更新脚本）。

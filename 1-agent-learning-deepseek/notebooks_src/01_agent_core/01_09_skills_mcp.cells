@@ -1,0 +1,347 @@
+@@ md
+# 01_09 Skill 与 MCP
+
+> 两个"能力复用"的机制：
+> **Skill（技能包）** 解决"模型怎么知道该怎么做"，**MCP（Model Context Protocol）** 解决"工具怎么跨进程/跨系统复用"。
+
+| 机制 | 解决的问题 | 形态 | 加载方式 |
+| --- | --- | --- | --- |
+| **Skill** | 领域知识 / 操作流程 / 输出模板 | 目录 + `SKILL.md` | **渐进式加载**（先只看索引） |
+| **MCP** | 工具与资源跨进程共享 | Server + Client（JSON-RPC） | 工具列表 + 调用 |
+
+**渐进式加载（progressive disclosure）** 是 Skill 的精髓：
+
+1. **索引层**：只加载 `name + description`（几十 token），让模型知道"有这么一个技能"；
+2. **正文层**：判断相关后再加载 `SKILL.md` 全文（几百上千 token）；
+3. **资源层**：真正需要时才读引用文件（模板、清单、脚本）。
+
+不这么做，20 个技能全量塞进 system prompt，上下文直接爆。
+
+@@ code
+import asyncio
+import json
+import threading
+
+from langchain.agents import create_agent
+from langchain_core.messages import HumanMessage
+from langchain_core.tools import tool
+
+from agent_learning.config import settings
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, section, show_messages, show_tools, table
+from agent_learning.offline import scripted_model
+from agent_learning.tokens import count_tokens
+
+banner("01_09 Skill 与 MCP", "渐进式加载 + 进程内 MCP Client + LangChain 桥接")
+print(describe(get_model()))
+
+@@ md
+## 1. Skill：把"流程知识"写成可加载的文件
+
+一个 Skill 目录长这样：
+
+```
+skills/refund-sop/
+├─ SKILL.md          # front matter（name/description）+ 正文（步骤/规则）
+└─ templates/
+   └─ reply.md       # 引用资源，按需加载
+```
+
+`SKILL.md` 的 front matter 是**索引**，正文是**指令**。模型先看到索引，命中后才读正文。
+
+@@ code
+SKILLS = {
+    "refund-sop": """---
+name: refund-sop
+description: 退款审批 SOP：金额分级、审批人、对外话术模板
+version: 3
+when_to_use: 用户提出退款、补偿、退货退款时
+---
+# 退款审批 SOP（v3）
+
+## 金额分级
+- ≤ 5000 元：客服专员可直接发起，留痕即可
+- 5000-50000 元：必须财务经理审批
+- > 50000 元：财务经理 + 运维主管双签
+
+## 必填证据
+1. 订单号与异常类型（query_order）
+2. 售后工单号（如有质量问题）
+3. 客户等级与历史投诉次数
+
+## 对外话术
+"我们已核实您的订单情况，退款申请已提交，预计 1-3 个工作日到账。"
+""",
+    "inventory-sop": """---
+name: inventory-sop
+description: 库存不足处置 SOP：补发、拆单、改期的判定顺序
+version: 2
+when_to_use: 订单因库存不足无法按期交付时
+---
+# 库存不足处置 SOP（v2）
+
+1. 先算缺口 = 需求量 - 可用量（不含安全库存）
+2. 缺口 ≤ 20%：拆单先发，剩余改期
+3. 缺口 > 20%：整单改期 + 补发，禁止拆单（战略客户尤其）
+4. 同步更新 ERP 承诺交期，并通知客户
+""",
+}
+
+
+def parse_skill(text: str) -> tuple[dict, str]:
+    """极简 front matter 解析：--- 之间为 YAML 风格 key: value。"""
+    if not text.startswith("---"):
+        return {}, text
+    _, front, body = text.split("---", 2)
+    meta = {}
+    for line in front.strip().splitlines():
+        if ":" in line:
+            key, value = line.split(":", 1)
+            meta[key.strip()] = value.strip()
+    return meta, body.strip()
+
+
+PARSED = {name: parse_skill(text) for name, text in SKILLS.items()}
+table([{"skill": name, "description": meta["description"], "正文字符": len(body)} for name, (meta, body) in PARSED.items()])
+
+@@ md
+## 2. 渐进式加载的收益：用 token 说话
+
+- **全量预加载**：所有 skill 的正文进 system prompt → 与技能数量线性增长；
+- **索引 + 按需**：只有命中的那一个加载正文 → 与技能数量近似无关。
+
+20 个技能时，两者差 10-20 倍。这就是"技能库可以很大、上下文始终很小"的原因。
+
+@@ code
+def skill_index() -> str:
+    return "\n".join(f"- {name}: {meta['description']}" for name, (meta, _) in PARSED.items())
+
+
+def load_skill_body(name: str) -> str:
+    return PARSED[name][1]
+
+
+def route_skill(query: str) -> str | None:
+    """极简路由：命中 when_to_use 关键词则加载该技能。"""
+    best, best_hits = None, 0
+    for name, (meta, body) in PARSED.items():
+        hits = sum(1 for kw in ("退款", "补偿", "库存", "缺货", "改期") if kw in query and kw in (meta["description"] + meta.get("when_to_use", "") + body))
+        if hits > best_hits:
+            best, best_hits = name, hits
+    return best
+
+
+query = "客户要退款 12800，走什么流程？"
+hit_name = route_skill(query)
+index_text = skill_index()
+body_text = load_skill_body(hit_name) if hit_name else ""
+
+table([
+    {"方案": "全量预加载（2 个技能正文）", "token": count_tokens("\n".join(body for _, body in PARSED.values())), "内容": "全部正文"},
+    {"方案": "索引层（仅 name+description）", "token": count_tokens(index_text), "内容": index_text[:48] + "…"},
+    {"方案": "命中后加载正文", "token": count_tokens(body_text), "内容": body_text[:48] + "…"},
+])
+print(f"\nquery = {query}\n命中技能 = {hit_name}（其余技能正文完全没进上下文）")
+
+@@ md
+## 3. MCP：工具跨进程复用
+
+MCP（Model Context Protocol）用 JSON-RPC 暴露三类能力：**tools / resources / prompts**，
+传输层可以是 `stdio`、`streamable_http`。典型分工：
+
+- **MCP Server**：把业务系统（ERP/WMS/数据库）包装成标准工具，由平台团队维护；
+- **MCP Client**：Agent 侧按名字发现工具、按 schema 调用；
+- **权限**：MCP 只负责"能调到"，**鉴权、审批、审计仍在服务端与运行时**。
+
+> 受限环境里 `stdio` 传输常被沙箱拦截，本教程统一用「**进程内 Client**」和「**HTTP**」两种方式。
+
+@@ code
+from fastmcp import Client, FastMCP
+
+mcp = FastMCP("erp-tools")
+
+
+@mcp.tool
+def erp_query_order(order_id: str) -> dict:
+    """查询 ERP 订单：状态、金额、承诺交期、异常类型。"""
+    from agent_learning import data
+
+    order = data.find_order(order_id) or {}
+    return {"order_id": order_id, "status": order.get("status"), "amount": order.get("amount"),
+            "promised_delivery": order.get("promised_delivery"), "exception": order.get("exception_type")}
+
+
+@mcp.tool
+def erp_query_inventory(sku: str, warehouse: str = "WH-SH-01") -> dict:
+    """查询 WMS 库存：可用量、占用量、安全库存。"""
+    from agent_learning import data
+
+    item = data.find_inventory(sku, warehouse) or {}
+    return {"sku": sku, "warehouse": warehouse, "available": item.get("available"),
+            "allocated": item.get("allocated"), "safety_stock": item.get("safety_stock")}
+
+
+@mcp.tool
+def erp_shortage_report(order_id: str) -> dict:
+    """生成缺货报告：订单需求量 vs 可用量，输出缺口。"""
+    from agent_learning import data
+
+    order = data.find_order(order_id) or {}
+    line = (order.get("lines") or [{}])[0]
+    inv = data.find_inventory(line.get("sku", ""), order.get("warehouse")) or {}
+    need = line.get("qty", 0)
+    available = inv.get("available", 0)
+    return {"order_id": order_id, "sku": line.get("sku"), "need": need, "available": available,
+            "gap": max(need - available, 0)}
+
+
+print("MCP server 已定义，工具数：", 3)
+
+@@ code
+section("进程内 Client：发现工具 + 查看协议 schema")
+async with Client(mcp) as client:
+    tools = await client.list_tools()
+    table([
+        {"name": t.name, "description": (t.description or "")[:28],
+         "必填参数": t.inputSchema.get("required", []), "参数类型": list(t.inputSchema.get("properties", {}).keys())}
+        for t in tools
+    ])
+
+print("\n原始 inputSchema（这就是模型看到的工具契约）：")
+print(json.dumps(tools[0].inputSchema, ensure_ascii=False, indent=2)[:400])
+
+@@ md
+## 4. 调用与错误处理：协议层不负责"业务正确"
+
+三种典型错误要分开处理：
+
+| 错误类型 | 表现 | 处理 |
+| --- | --- | --- |
+| 参数不合法 | `ToolError: validation error` | 修正参数 / 让模型重试 |
+| 工具不存在 | 未知 tool name | 检查工具发现（`list_tools`）与版本 |
+| 业务失败 | 返回 `{"error": ...}` | 业务重试 / 降级 / 转人工 |
+
+**注意**：MCP 的参数校验失败**不会**自动变成模型的观察，必须由调用方捕获后转换。
+
+@@ code
+async with Client(mcp) as client:
+    ok = await client.call_tool("erp_shortage_report", {"order_id": "SO20240512001"})
+    print("① 正常调用 →", json.dumps(ok.data, ensure_ascii=False))
+
+    try:
+        await client.call_tool("erp_query_order", {"order_id": 12345})
+    except Exception as exc:
+        print(f"② 参数错误 → {type(exc).__name__}: {str(exc).splitlines()[0]}")
+
+    try:
+        await client.call_tool("erp_not_exist", {})
+    except Exception as exc:
+        print(f"③ 工具不存在 → {type(exc).__name__}: {str(exc).splitlines()[0][:90]}")
+
+    biz = await client.call_tool("erp_query_order", {"order_id": "SO-NOT-EXIST"})
+    print("④ 业务不存在 →", json.dumps(biz.data, ensure_ascii=False))
+
+@@ md
+## 5. 接入 LangChain：MCP 工具 → Agent 工具
+
+两条路：
+
+**A. HTTP 传输 + 官方适配器**（生产推荐，工具是异步的）：
+
+```python
+from langchain_mcp_adapters.client import MultiServerMCPClient
+
+client = MultiServerMCPClient({"erp": {"transport": "streamable_http", "url": "http://127.0.0.1:8799/mcp"}})
+tools = await client.get_tools()                 # 自动带上 JSON Schema
+result = await tools[0].ainvoke({"order_id": "SO20240512001"})
+agent = create_agent(model, tools=tools)
+```
+
+**B. 进程内 Client + 同步包装**（本 Notebook 采用，便于离线运行）。
+注意：MCP 客户端是异步的，而 `create_agent` 的同步路径需要同步工具，
+所以在**独立线程**里跑 `asyncio.run`，避免与 Jupyter 的事件循环冲突。
+
+@@ code
+def mcp_call_sync(tool_name: str, args: dict):
+    """同步桥接：在独立线程里跑异步客户端（每调用一次建一个连接，生产应复用连接池）。"""
+    box: dict = {}
+
+    def _worker():
+        async def _inner():
+            async with Client(mcp) as c:
+                return await c.call_tool(tool_name, args)
+        try:
+            box["result"] = asyncio.run(_inner())
+        except Exception as exc:            # 协议异常 → 交给调用方转成观察
+            box["error"] = exc
+
+    thread = threading.Thread(target=_worker)
+    thread.start()
+    thread.join()
+    if "error" in box:
+        raise box["error"]
+    return box["result"].data
+
+
+@tool("mcp_query_order")
+def mcp_query_order(order_id: str) -> str:
+    """通过 MCP 查询 ERP 订单状态与金额（order_id 形如 SO20240512001）。"""
+    return json.dumps(mcp_call_sync("erp_query_order", {"order_id": order_id}), ensure_ascii=False)
+
+
+@tool("mcp_shortage_report")
+def mcp_shortage_report(order_id: str) -> str:
+    """通过 MCP 生成缺货报告（需求量 / 可用量 / 缺口）。"""
+    return json.dumps(mcp_call_sync("erp_shortage_report", {"order_id": order_id}), ensure_ascii=False)
+
+
+agent_model = scripted_model(
+    {"content": "", "tool_calls": [{"name": "mcp_query_order", "args": {"order_id": "SO20240512001"}, "id": "m1"}]},
+    {"content": "", "tool_calls": [{"name": "mcp_shortage_report", "args": {"order_id": "SO20240512001"}, "id": "m2"}]},
+    "结论：订单已支付但库存缺口 14 件，建议补发 + 改期，并按 SOP 通知客户。",
+)
+agent = create_agent(agent_model, tools=[mcp_query_order, mcp_shortage_report],
+                     system_prompt="你是履约助手，工具通过 MCP 调用。")
+show_messages(agent.invoke({"messages": [HumanMessage("SO20240512001 能按期交付吗？")]})["messages"])
+
+@@ md
+## 6. 协议对比：MCP 与 LangChain Tool 的映射关系
+
+| 概念 | MCP | LangChain | 备注 |
+| --- | --- | --- | --- |
+| 工具名 | `tool.name` | `BaseTool.name` | 命名规范（`snake_case`）要统一 |
+| 描述 | `tool.description` | `description` | 决定模型是否选它 |
+| 参数 schema | `inputSchema`（JSON Schema） | `args_schema`（Pydantic） | 可互相转换，注意 `$ref`/`enum` |
+| 调用 | `call_tool(name, args)` | `tool.invoke(args)` | MCP 为异步 |
+| 结果 | `CallToolResult.data` | 任意返回值 | 建议统一为 JSON 字符串 |
+| 错误 | 抛 `ToolError` | 抛异常 / 中间件兜底 | 都要转成"可决策的观察" |
+
+**工程建议**：内部统一用 JSON Schema 作为契约，MCP 与 LangChain 各写一层薄适配，
+避免"工具定义三份、行为不一致"。
+
+@@ md
+## 7. 生产注意
+
+| 问题 | 风险 | 做法 |
+| --- | --- | --- |
+| 连接管理 | 每次调用建连接，延迟高 | 复用 Client / 连接池，加健康检查 |
+| 超时 | MCP 调用无超时会拖死 Agent | `asyncio.wait_for` / 工具级超时 |
+| 鉴权 | MCP 本身不做用户鉴权 | 服务端校验 token + 运行时 `actor_context` |
+| 版本漂移 | 工具 schema 变了，Agent 静默失败 | 工具清单快照 + 契约测试（第 6 章） |
+| Skill 膨胀 | 技能多了索引也变长 | 索引分层（一级分类 + 二级技能），按需展开 |
+| 权限 | 通过 MCP 暴露了高危写工具 | 高危工具单独 Server + 审批中间件 |
+
+@@ md
+## 小结
+
+- **Skill = 索引 + 正文 + 资源**，靠渐进式加载控制上下文：先 `name/description`，命中后再加载正文。
+- **MCP 是工具传输协议**，用 `list_tools` 发现、`call_tool` 调用；它管"能不能调到"，不管"该不该调"。
+- **进程内 Client** 适合离线/同进程演示，**HTTP 传输 + 官方适配器**适合生产（工具为异步，用 `ainvoke`）。
+- **协议错误要转成观察**：参数校验失败、工具不存在、业务失败三类错误处理方式不同，不能一律吞掉。
+- **鉴权、超时、版本、审计**都在 MCP 之外，别指望协议层替你做。
+
+## 练习
+
+1. 给 `route_skill` 增加"二级技能索引"：一级只加载分类（如 `ecom`/`ops`），命中分类后再展开二级技能，用 `count_tokens` 量化收益。
+2. 把 `mcp_call_sync` 改成复用同一个 Client（在后台线程跑一个常驻事件循环），比较每调用建连接 vs 复用的耗时差异。
+3. 为 MCP 的 `erp_shortage_report` 增加"服务端鉴权"：未携带 `U-1001` 身份时返回拒绝，并在 Agent 侧把它转成 `ToolMessage` 观察，验证模型能否据此改用兜底方案。

@@ -1,0 +1,22 @@
+{
+  "course_documents": 150,
+  "course_ids": {
+    "first": 1,
+    "last": 150,
+    "missing": [],
+    "duplicates": []
+  },
+  "course_validation": "passed: unique consecutive numbering, nonempty content, H1, balanced code fences, >=1200 chars",
+  "python_compileall": "passed",
+  "pytest": {
+    "tests": 60,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 7
+  },
+  "skipped_reasons": [
+    "LangGraph / PostgresSaver packages are not installed",
+    "dedicated TEST_POSTGRES_URL database is not configured"
+  ],
+  "scope_note": "Skipped external integration tests are not counted as passed; no production deployment was performed."
+}

@@ -1,0 +1,9 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: agent-platform-api
+  namespace: agent-platform
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: agent-platform-api}

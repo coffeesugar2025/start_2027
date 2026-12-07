@@ -1,0 +1,409 @@
+@@ md
+# 04_09 部署：Dockerfile、K8s、CI 与灰度发布
+
+> 前 8 节解决的是"能不能正确运行"，这一节解决"**能不能安全地重复部署**"。
+> 交付物不是"在我机器上能跑"，而是：**一个不可变镜像 + 一份声明式编排 + 一条可回滚的发布流程**。
+
+本节会**生成真实的部署文件**到 `artifacts/ch04/deploy/`，并用 `yaml.safe_load` 逐个校验。
+不会拉镜像、不会连集群——所有校验都在本地完成。
+
+| 文件 | 作用 | 关键点 |
+| --- | --- | --- |
+| `Dockerfile` | 构建镜像 | 多阶段、非 root、健康检查、不带密钥 |
+| `docker-compose.yml` | 本地一键起 | api + worker + redis，资源限制 |
+| `k8s/deployment.yaml` | 线上编排 | 探针、资源、安全上下文、滚动更新 |
+| `k8s/service.yaml` | 服务发现 | ClusterIP + 命名端口 |
+| `k8s/hpa.yaml` | 自动扩缩 | CPU + QPS 双指标，缩容冷却 |
+| `k8s/configmap.yaml` | 配置外置 | 只有配置，**没有密钥** |
+| `.github/workflows/ci.yml` | CI | 测试 → 构建 → 校验 Notebook 同步 |
+
+@@ code
+from agent_learning.config import ARTIFACTS_DIR
+from agent_learning.nb import banner, table
+
+import shutil
+from pathlib import Path
+
+import yaml
+
+banner("04_09 部署", "Dockerfile / compose / K8s / CI / 灰度回滚")
+DEPLOY = ARTIFACTS_DIR / "ch04" / "deploy"
+if DEPLOY.exists():
+    shutil.rmtree(DEPLOY)                      # 只清理本 Notebook 自己的产物目录
+for sub in ("k8s", ".github/workflows"):
+    (DEPLOY / sub).mkdir(parents=True, exist_ok=True)
+print("部署目录:", DEPLOY.relative_to(ARTIFACTS_DIR.parent))
+print("子目录  :", sorted(p.name for p in DEPLOY.iterdir()))
+
+@@ md
+## 1. Dockerfile：多阶段 + 非 root + 健康检查
+
+四个必须做到的细节：
+
+1. **多阶段构建**：构建层装 `uv` 和编译依赖，运行层只拷贝 `.venv`，镜像从 ~1GB 降到 ~300MB。
+2. **非 root**：`USER 10001`，配合 K8s 的 `runAsNonRoot`，被拿下也只是普通用户。
+3. **HEALTHCHECK**：容器自身能自检；K8s 里还会用探针（见下）。
+4. **不带密钥**：密钥通过环境变量/Secret 注入，镜像里只有代码与数据。
+
+@@ code
+DOCKERFILE = '''# syntax=docker/dockerfile:1.7
+# ---------- 构建阶段 ----------
+FROM python:3.12-slim AS builder
+WORKDIR /build
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+RUN pip install --no-cache-dir uv==0.5.11
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY src/ ./src/
+RUN uv sync --frozen --no-dev
+
+# ---------- 运行阶段 ----------
+FROM python:3.12-slim AS runtime
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \\
+    PATH="/app/.venv/bin:$PATH" \\
+    AGENT_LEARN_OFFLINE=1
+RUN groupadd --system app && useradd --system --uid 10001 --gid app app
+WORKDIR /app
+COPY --from=builder --chown=app:app /build/.venv /app/.venv
+COPY --chown=app:app src/ ./src/
+COPY --chown=app:app data/ ./data/
+USER 10001
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \\
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).status == 200 else 1)"
+CMD ["uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+'''
+(DEPLOY / "Dockerfile").write_text(DOCKERFILE, encoding="utf-8")
+
+lines = DOCKERFILE.strip().splitlines()
+print("\n".join(lines[:8]))
+print("  ...")
+print("\n".join(lines[-4:]))
+print("\n阶段数:", DOCKERFILE.count("FROM "), "| 非 root:", "USER 10001" in DOCKERFILE,
+      "| 健康检查:", "HEALTHCHECK" in DOCKERFILE, "| 含密钥:", "API_KEY=" in DOCKERFILE)
+
+@@ md
+## 2. docker-compose：本地一键起
+
+Compose 的价值是"把依赖关系写清楚"：api 依赖 redis、worker 依赖 redis、数据卷持久化。
+注意 `deploy.resources.limits`——本地也要限资源，否则一个死循环能把开发机吃满。
+
+@@ code
+COMPOSE = '''services:
+  api:
+    build: .
+    image: agent-learning-api:v1.4.2
+    ports: ["8000:8000"]
+    env_file: [.env]
+    environment:
+      AGENT_LEARN_OFFLINE: "1"
+      REDIS_URL: redis://redis:6379/0
+    depends_on: [redis]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=2)"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {cpus: "2.0", memory: 2g}
+
+  worker:
+    build: .
+    image: agent-learning-worker:v1.4.2
+    command: ["python", "-m", "apps.worker.main"]
+    environment:
+      AGENT_LEARN_OFFLINE: "1"
+      REDIS_URL: redis://redis:6379/0
+    depends_on: [redis]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["redis-data:/data"]
+
+volumes:
+  redis-data:
+'''
+(DEPLOY / "docker-compose.yml").write_text(COMPOSE, encoding="utf-8")
+compose = yaml.safe_load(COMPOSE)
+print("解析成功 | services:", list(compose["services"]), "| volumes:", list(compose["volumes"]))
+print("api 依赖:", compose["services"]["api"]["depends_on"], "| worker 命令:", compose["services"]["worker"]["command"])
+
+@@ md
+## 3. Kubernetes：Deployment + Service + HPA + ConfigMap
+
+Deployment 里每一段都有明确目的，别抄模板：
+
+| 字段 | 为什么要有 |
+| --- | --- |
+| `strategy.rollingUpdate.maxUnavailable: 0` | 发布期间**不允许**少一个可用副本 |
+| `startupProbe` | 冷启动慢（加载索引/模型）时不要被 liveness 误杀 |
+| `readinessProbe` | 未就绪不接流量（`/readyz` 检查依赖） |
+| `livenessProbe` | 卡死时重启（`/healthz` 只检查进程自身） |
+| `resources` | 有 requests 才会被调度，有 limits 才能防挤爆 |
+| `securityContext` | 非 root、只读根文件系统、drop 所有 capability |
+| `revisionHistoryLimit` | 保留历史版本，`kubectl rollout undo` 才有得回 |
+
+@@ code
+DEPLOYMENT = '''apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-api
+  labels: {app: agent-api}
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels: {app: agent-api}
+  template:
+    metadata:
+      labels: {app: agent-api}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      containers:
+        - name: api
+          image: registry.example.com/agent-learning-api:v1.4.2
+          ports: [{containerPort: 8000, name: http}]
+          envFrom:
+            - configMapRef: {name: agent-config}
+            - secretRef: {name: agent-secrets, optional: true}
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {cpu: "2", memory: 2Gi}
+          startupProbe: {httpGet: {path: /healthz, port: http}, failureThreshold: 24, periodSeconds: 5}
+          readinessProbe: {httpGet: {path: /readyz, port: http}, initialDelaySeconds: 5, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /healthz, port: http}, initialDelaySeconds: 20, periodSeconds: 20}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+'''
+(DEPLOY / "k8s" / "deployment.yaml").write_text(DEPLOYMENT, encoding="utf-8")
+manifest = yaml.safe_load(DEPLOYMENT)
+container = manifest["spec"]["template"]["spec"]["containers"][0]
+table([
+    {"检查": "副本数", "值": manifest["spec"]["replicas"]},
+    {"检查": "最大不可用", "值": manifest["spec"]["strategy"]["rollingUpdate"]["maxUnavailable"]},
+    {"检查": "探针数量", "值": sum(1 for k in container if k.endswith("Probe"))},
+    {"检查": "非 root", "值": manifest["spec"]["template"]["spec"]["securityContext"]["runAsNonRoot"]},
+    {"检查": "只读根文件系统", "值": container["securityContext"]["readOnlyRootFilesystem"]},
+    {"检查": "envFrom", "值": [list(e)[0] for e in container["envFrom"]]},
+])
+
+@@ code
+SERVICE = '''apiVersion: v1
+kind: Service
+metadata:
+  name: agent-api
+spec:
+  type: ClusterIP
+  selector: {app: agent-api}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+'''
+HPA = '''apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: agent-api
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: agent-api}
+  minReplicas: 2
+  maxReplicas: 10
+  behavior:
+    scaleDown: {stabilizationWindowSeconds: 300}
+    scaleUp: {stabilizationWindowSeconds: 30}
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 65}}
+    - type: Pods
+      pods: {metric: {name: http_requests_per_second}, target: {type: AverageValue, averageValue: "8"}}
+'''
+CONFIGMAP = '''apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-config
+data:
+  AGENT_LEARN_OFFLINE: "0"
+  MODEL_PROVIDER: deepseek
+  MODEL_NAME: deepseek-chat
+  MAX_STEPS: "8"
+  TOKEN_BUDGET: "12000"
+  TOOL_TIMEOUT: "5"
+  LOG_LEVEL: INFO
+'''
+for name, text in (("service.yaml", SERVICE), ("hpa.yaml", HPA), ("configmap.yaml", CONFIGMAP)):
+    (DEPLOY / "k8s" / name).write_text(text, encoding="utf-8")
+    doc = yaml.safe_load(text)
+    print(f"{name:<16} kind={doc['kind']:<24} name={doc['metadata']['name']}")
+
+config = yaml.safe_load(CONFIGMAP)["data"]
+suspect = [k for k in config if k.endswith(("_KEY", "_SECRET", "_PASSWORD"))]
+print("ConfigMap 里的疑似密钥:", suspect or "无（密钥一律走 Secret，不进 ConfigMap）")
+
+@@ md
+HPA 同时用 CPU 和 QPS 两个指标：CPU 反映计算压力，QPS 反映入口流量。
+`scaleDown.stabilizationWindowSeconds: 300` 是为了防止抖动——缩容太快会来回扩缩（flapping）。
+
+## 4. CI：每次提交都跑同一套检查
+
+CI 的价值不是"跑测试"，而是**让所有人都跑同一套检查**。这里给出最小可用流水线：
+
+```
+checkout → uv sync → pytest → notebooks check（源码与 ipynb 不漂移）→ docker build
+```
+
+注意 `python scripts/notebooks.py check` 这一行：它校验 `.cells` 与 `.ipynb` 是否同步，
+防止有人只改了一边（这是多章节教程项目最常见的漂移）。
+
+@@ code
+CI = '''name: ci
+on:
+  push: {branches: [main]}
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with: {version: "0.5.x"}
+      - run: uv sync --frozen
+      - run: uv run pytest -q
+      - run: uv run python scripts/notebooks.py build
+      - run: uv run python scripts/notebooks.py check
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t agent-learning-api:${{ github.sha }} .
+'''
+(DEPLOY / ".github" / "workflows" / "ci.yml").write_text(CI, encoding="utf-8")
+workflow = yaml.safe_load(CI)
+print("顶层 key:", list(workflow))
+print("PyYAML 1.1 把 on: 解析成了布尔 True →", True in workflow, "（写成 'on' 字符串只影响读取方式）")
+print("jobs:", list(workflow["jobs"]), "| test 步骤数:", len(workflow["jobs"]["test"]["steps"]))
+
+@@ md
+### 坑：`on:` 被 YAML 解析成 `True`
+
+YAML 1.1 里 `on/off/yes/no` 都是布尔值，PyYAML 沿用这个规则。所以 `yaml.safe_load()` 之后
+`workflow["on"]` 会 `KeyError`，得用 `workflow[True]`。GitHub Actions 自己的解析器按 YAML 1.2 处理，
+所以文件本身没问题——**校验脚本要小心，别把工具的限制当成配置的错**。
+
+## 5. 全量校验：YAML 必须能被解析
+
+生成文件只是第一步，**能被机器解析**才算交付。逐个文件校验，并检查 K8s 资源类型是否齐全：
+
+@@ code
+rows = []
+for path in sorted(DEPLOY.rglob("*")):
+    if not path.is_file():
+        continue
+    rel = path.relative_to(DEPLOY).as_posix()
+    text = path.read_text(encoding="utf-8")
+    if path.suffix in {".yml", ".yaml"}:
+        try:
+            docs = [doc for doc in yaml.safe_load_all(text) if doc is not None]
+            rows.append({"文件": rel, "类型": "YAML", "文档数": len(docs), "校验": "通过"})
+        except yaml.YAMLError as exc:
+            rows.append({"文件": rel, "类型": "YAML", "文档数": 0, "校验": f"失败：{exc}"[:24]})
+    elif path.name == "Dockerfile":
+        ok = (
+            text.count("FROM ") >= 2
+            and "USER 10001" in text
+            and "USER root" not in text
+            and "HEALTHCHECK" in text
+        )
+        rows.append({"文件": rel, "类型": "Dockerfile", "文档数": text.count("FROM "), "校验": "通过" if ok else "失败"})
+table(rows)
+
+kinds = []
+for path in sorted((DEPLOY / "k8s").glob("*.yaml")):
+    kinds += [doc["kind"] for doc in yaml.safe_load_all(path.read_text(encoding="utf-8")) if doc]
+print("K8s 资源类型:", kinds)
+assert {"Deployment", "Service", "HorizontalPodAutoscaler", "ConfigMap"} <= set(kinds)
+print("✓ 4 类核心资源齐全，全部 YAML 可被 safe_load 解析")
+
+@@ md
+## 6. 灰度发布与回滚：用数据决定"继续还是回滚"
+
+发布策略的三种粒度：
+
+| 策略 | 做法 | 适用 |
+| --- | --- | --- |
+| 滚动更新 | 逐批替换 Pod，`maxUnavailable: 0` 保证容量 | 常规发布（默认） |
+| 灰度/金丝雀 | 按流量比例 5% → 25% → 50% → 100% | 高风险变更（prompt/模型/工具） |
+| 蓝绿 | 两套环境切换流量 | 需要秒级回滚的场景 |
+
+每一批都要看**同一条拦截面**：错误率、P95、业务指标（如"退款成功率"）。
+任何一项超阈值就停在当前批次并回滚。下面用一张表模拟一次灰度决策：
+
+@@ code
+def gate(error_rate: float, p95: float, err_limit: float = 1.0, p95_limit: float = 900.0) -> str:
+    if error_rate > err_limit:
+        return f"回滚（错误率 {error_rate}% > {err_limit}%）"
+    if p95 > p95_limit:
+        return f"回滚（P95 {p95}ms > {p95_limit}ms）"
+    return "继续放量"
+
+
+batches = [(5, 0.2, 720), (25, 1.4, 940), (50, 0.5, 810), (100, 0.4, 790)]
+rows, stopped = [], False
+for index, (traffic, error_rate, p95) in enumerate(batches, start=1):
+    if stopped:
+        verdict = "—（已回滚，未执行）"
+    else:
+        verdict = gate(error_rate, p95)
+        stopped = verdict.startswith("回滚")
+    rows.append({"批次": index, "流量": f"{traffic}%", "错误率": f"{error_rate}%",
+                 "P95(ms)": p95, "判定": verdict})
+table(rows)
+print("第 2 批双超阈值 → 自动回滚：kubectl rollout undo + 流量切回 v1.4.1（镜像/配置都回）")
+
+@@ md
+### 回滚要回三样东西
+
+1. **镜像**：`kubectl rollout undo deployment/agent-api`（靠 `revisionHistoryLimit` 才有历史）。
+2. **配置**：ConfigMap/prompt 也要版本化，`kubectl rollout restart` 才会重新加载。
+3. **数据**：数据库迁移/写回的内容**不能只靠回滚镜像**——这需要前向兼容的迁移（expand-contract）。
+
+**生产建议**
+
+1. 镜像用 **digest** 而不是 tag 部署（`image@sha256:...`），tag 会被覆盖。
+2. 发布前跑 smoke test（真实调一次 Agent），别只看 `/healthz` 返回 200。
+3. 灰度指标要包含**业务指标**（退款成功率、审批通过率），而不只是 HTTP 错误率。
+4. 每次发布留 `change_id`，并写进 trace 与审计，出问题能定位到"哪次发布"。
+5. 回滚演练要定期做：没演练过的回滚脚本，第一次用通常是坏的。
+
+@@ md
+## 小结
+
+1. 部署交付物 = 不可变镜像 + 声明式编排 + 可回滚流程，三者缺一不可。
+2. Dockerfile 四要素：多阶段、非 root、健康检查、镜像内无密钥。
+3. K8s 三类探针分工不同：startup 防冷启动误杀、readiness 控制接流量、liveness 负责重启。
+4. `maxUnavailable: 0` + `revisionHistoryLimit: 5` 是"发布不出事、出事能回滚"的最低配置。
+5. HPA 用 CPU + QPS 双指标，缩容加冷却窗口防止抖动。
+6. YAML 必须能被 `safe_load` 解析；注意 PyYAML 把 `on:` 解析成 `True` 的坑。
+7. 灰度按 5%→25%→50%→100% 放量，任一批次错误率或 P95 超阈值就自动回滚。
+8. 回滚要同时回镜像、配置、数据，且必须演练。
+
+@@ md
+## 练习
+
+1. 给 Deployment 加一个 `PodDisruptionBudget`（`minAvailable: 1`），并说明它在节点缩容/升级时保护什么。
+2. 把 `hpa.yaml` 改成"按队列积压深度扩缩"（`external` 指标，KEDA 风格），写出指标的来源与阈值依据。
+3. 设计一次"prompt 变更"的灰度方案：与代码发布有什么不同？回滚时 prompt 存哪里、怎么生效、
+   如何保证同一会话在灰度期间不串版本？

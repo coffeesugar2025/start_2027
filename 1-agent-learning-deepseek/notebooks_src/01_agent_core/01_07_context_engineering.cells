@@ -1,0 +1,273 @@
+@@ md
+# 01_07 上下文工程（Context Engineering）
+
+> Prompt Engineering 关心「怎么把一句话说清楚」；
+> **Context Engineering 关心「模型这一次调用到底看到了什么」** —— 哪些进、哪些不进、按什么顺序进、占多少预算。
+
+一个 Agent 的上下文通常由 6 层拼成，每层的"作者"都不同：
+
+| 层 | 内容 | 谁产生 | 可否裁剪 |
+| --- | --- | --- | --- |
+| **System** | 角色、规则、输出格式 | 开发者 | 可精简，不可删 |
+| **Task** | 当前任务与约束 | 用户 / 上游系统 | 可结构化 |
+| **Tools** | 工具名 + 描述 + Schema | 工具注册表 | 可裁剪（按需挂载） |
+| **Memory** | 用户画像、长期偏好 | 记忆系统 | 可摘要 |
+| **History** | 历史消息（含 ToolMessage） | 运行时 | 可压缩 / 摘要 |
+| **Retrieval** | 检索到的文档片段 | RAG | 可重排 / top-k |
+
+**上下文不是越多越好**：模型对长上下文的注意力是稀缺资源（lost in the middle），
+多余内容既烧钱又降质。工程目标：**在固定 token 预算内，放入信息密度最高的内容**。
+
+@@ code
+import json
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import SummarizationMiddleware
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+
+from agent_learning.config import settings
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, section, show_messages, table
+from agent_learning.offline import scripted_model
+from agent_learning.tools import ALL_TOOLS, query_order, search_knowledge, tool_manifest
+from agent_learning.tokens import count_message_tokens, count_tokens, truncate_to_tokens
+
+banner("01_07 上下文工程", "分层 → 预算 → 压缩 → 模板")
+print(describe(get_model()))
+
+@@ md
+## 1. 先量一量：六层各占多少 token
+
+工程的第一原则是**可测量**。先构造一个真实的六层上下文，逐层数 token。
+
+注意第 3 层：16 个工具的 manifest（名字+描述+参数）本身就可能是几百 token——
+这也是为什么"按任务挂工具子集"既是准确率问题，也是成本问题。
+
+@@ code
+system_layer = "你是电商履约 Agent。规则：先取证再结论；写操作必须审批；引用必须带来源编号。"
+task_layer = "判断 SO20240512001 能否在 2024-05-15 前交付，给出可执行处置方案。"
+tools_layer = json.dumps(tool_manifest(ALL_TOOLS), ensure_ascii=False)
+memory_layer = "[用户画像] name=林客服；role=customer_service；level=S；约束：不接受拆单交付；交付异常需 2 小时内响应"
+history_layer = "\n".join([
+    "Human: SO20240512001 客户在催，说 15 号必须到",
+    "AI: 我先查订单与库存",
+    "Tool: {\"status\": \"PAID\", \"exception_type\": \"库存不足\", \"promised_delivery\": \"2024-05-15\"}",
+    "AI: 库存不足，需要确认可用量",
+    "Tool: {\"sku\": \"SKU-1001\", \"available\": 6, \"allocated\": 20, \"safety_stock\": 15}",
+])
+kb = search_knowledge.invoke({"query": "库存不足 补发 改期 承诺达", "top_k": 3})
+retrieval_layer = "\n".join(f"[{r['doc_id']} v{r['version']}] {r['snippet'][:180]}" for r in kb["results"])
+
+LAYERS = {
+    "System": system_layer, "Task": task_layer, "Tools": tools_layer,
+    "Memory": memory_layer, "History": history_layer, "Retrieval": retrieval_layer,
+}
+token_map = {name: count_tokens(text) for name, text in LAYERS.items()}
+total = sum(token_map.values())
+
+table([
+    {"层": name, "token": token_map[name], "占比": f"{token_map[name] / total:.0%}", "字符数": len(LAYERS[name])}
+    for name in LAYERS
+])
+print(f"\n合计 {total} tokens —— 还没算模型输出与安全边际。")
+
+@@ md
+## 2. 预算分配：先定配额，再决定塞什么
+
+一个可用的起始配置（按总预算 3000 token）：
+
+| 层 | 预算 | 超了怎么办 |
+| --- | --- | --- |
+| System | 5% | 精简规则，把长规则移到 skills |
+| Task | 5% | 结构化（目标/约束/输出格式） |
+| Tools | 25% | 只挂相关工具；描述压到一句话 |
+| Memory | 5% | 摘要画像，别塞全量 JSON |
+| Retrieval | 35% | 降 top-k、重排、去重 |
+| History | 20% | 摘要 + 保留最近 N 轮 |
+| Reserve（输出+安全） | 5% | 不够就砍 Retrieval |
+
+**做法**：写一个 `fit_budget()`，超配额时按"信息密度从低到高"依次裁剪，并记录裁剪动作（可观测）。
+
+@@ code
+BUDGET_TOTAL = 3000
+ALLOC = {"System": 0.05, "Task": 0.05, "Tools": 0.25, "Memory": 0.05,
+         "Retrieval": 0.35, "History": 0.20, "Reserve": 0.05}
+
+
+def fit_budget(layers: dict[str, str], total_budget: int = BUDGET_TOTAL, alloc: dict = ALLOC):
+    """按配额裁剪；返回最终上下文、每层状态与裁剪动作。"""
+    actions, kept, rows = [], {}, []
+    for name, share in alloc.items():
+        if name == "Reserve":
+            continue
+        quota = int(total_budget * share)
+        text = layers.get(name, "")
+        used = count_tokens(text)
+        if used > quota:
+            text = truncate_to_tokens(text, quota)
+            actions.append(f"{name}: {used} → {count_tokens(text)} tokens（配额 {quota}）")
+            used = count_tokens(text)
+        kept[name] = text
+        rows.append({"层": name, "token": used, "配额": quota, "状态": "裁剪" if text != layers.get(name, "") else "OK"})
+    return kept, rows, actions
+
+
+kept, rows, actions = fit_budget(LAYERS)
+table(rows)
+print("\n裁剪动作：")
+for a in actions:
+    print("  ·", a)
+print("\n最终上下文 token：", count_tokens("\n".join(kept.values())), f"/ 预算 {BUDGET_TOTAL}")
+
+@@ md
+## 3. 四种压缩策略，按"信息损失"从小到大
+
+| 策略 | 做法 | 信息损失 | 适用 |
+| --- | --- | --- | --- |
+| **结构化提取** | 只保留决策所需字段 | 低（可控） | 工具返回的 JSON |
+| **截断** | 头尾保留 + 中间省略 | 中 | 日志、长文本 |
+| **摘要** | 用模型压缩成要点 | 中高（有幻觉风险） | 历史对话 |
+| **落盘引用** | 原文存文件，只传 `result_id` | 低（需二次取） | 超大结果 |
+
+顺序很重要：**能结构化就别摘要**（摘要会引入误差），**能引用就别截断**（截断会丢线索）。
+
+@@ code
+long_result = json.dumps({
+    "command": "kubectl logs order-service-7d9f-2xk --tail=2000",
+    "pods": [{"name": f"order-service-7d9f-{i}", "restarts": i, "status": "CrashLoopBackOff" if i % 3 == 0 else "Running"} for i in range(20)],
+    "events": [f"2024-05-12T03:{i:02d}:00Z WARN connection pool exhausted (active={200 + i})" for i in range(30)],
+}, ensure_ascii=False)
+
+structured = json.dumps({
+    "root_cause": "connection pool exhausted",
+    "affected_pods": 7,
+    "restart_sum": sum(i for i in range(20)),
+    "first_warn_at": "2024-05-12T03:00:00Z",
+}, ensure_ascii=False)
+truncated = long_result[:300] + "…[中间 4000 字符已省略]…" + long_result[-120:]
+summarizer = get_model(script=["摘要：order-service 7 个 Pod 处于 CrashLoopBackOff，日志显示连接池耗尽（active>200），最早 03:00 出现 WARN。"])
+summary_text = summarizer.invoke([HumanMessage("把下面日志压缩成 3 条要点：\n" + long_result[:1200])]).content
+
+table([
+    {"策略": "原始结果", "token": count_tokens(long_result), "样例": long_result[:60]},
+    {"策略": "结构化提取", "token": count_tokens(structured), "样例": structured[:60]},
+    {"策略": "截断", "token": count_tokens(truncated), "样例": truncated[:60]},
+    {"策略": "摘要", "token": count_tokens(str(summary_text)), "样例": str(summary_text)[:60]},
+])
+
+@@ md
+### 历史压缩：`SummarizationMiddleware`
+
+历史消息里最占地方的是 `ToolMessage`。**中间件在超阈值时自动把历史压成一条摘要**，
+保留最近 N 轮原文（`keep`），其余变成 "Here is a summary of the conversation to date"。
+
+生产建议：`trigger=("tokens", 4000)`（按 token 而不是消息数），`keep=("messages", 6)`。
+下面为了在小数据上也能触发，用 `("messages", 4)` 演示（语义完全一样，只是阈值单位不同）。
+
+@@ code
+sum_model = get_model(script=["摘要：用户在处理 SO20240512001 库存不足（缺口 14 件），要求 5-15 前到货；日志显示连接池耗尽；SOP-ECO-003 要求 2 小时内给补发方案。"])
+before = [
+    HumanMessage("订单 SO20240512001 客户在催，15 号必须到"),
+    ToolMessage(content=long_result, tool_call_id="t1", name="query_inventory"),
+    HumanMessage("库存差多少"),
+    ToolMessage(content=long_result[:800], tool_call_id="t2", name="query_inventory"),
+    HumanMessage("日志里有什么线索"),
+    ToolMessage(content=long_result, tool_call_id="t3", name="run_diagnostic"),
+    HumanMessage("那怎么办"),
+]
+agent = create_agent(
+    scripted_model("按 SOP 建议补发 14 件并改期。"),
+    tools=[],
+    middleware=[SummarizationMiddleware(sum_model, trigger=("messages", 4), keep=("messages", 3))],
+)
+after = agent.invoke({"messages": before})["messages"]
+
+table([
+    {"版本": "压缩前", "消息数": len(before), "token": count_message_tokens(before)},
+    {"版本": "压缩后", "消息数": len(after), "token": count_message_tokens(after)},
+])
+show_messages(after, max_len=90)
+
+@@ md
+## 4. 结构化上下文模板：让模型"按格子"读
+
+相比把信息拼成一段话，**显式分区**（XML 风格）有三个好处：
+
+1. 模型更容易定位（"证据在 `<evidence>` 里"）；
+2. 便于程序化填充（每个区块一个函数）；
+3. 便于审计（哪段内容进了上下文，一目了然）。
+
+@@ code
+TEMPLATE = """<context>
+<role>{role}</role>
+<task>{task}</task>
+<constraints>
+- 结论必须引用 <evidence> 中的编号
+- 写操作必须转审批，不得自行执行
+</constraints>
+<profile>{profile}</profile>
+<evidence>
+{evidence}
+</evidence>
+<output_format>
+1. 结论（能/不能按期交付）
+2. 依据（引用编号）
+3. 处置方案（分步骤、含时限）
+</output_format>
+</context>"""
+
+evidence = "\n".join(f"[{r['doc_id']} v{r['version']}] {r['snippet'][:140]}" for r in kb["results"])
+prompt = TEMPLATE.format(role="电商履约 Agent", task=task_layer, profile=memory_layer, evidence=evidence)
+print(prompt[:600])
+print(f"\n模板化后 system prompt token：{count_tokens(prompt)}")
+
+@@ md
+## 5. 上下文膨胀实验：为什么必须"每轮治理"
+
+多轮工具调用时，**每一条 ToolMessage 都会永久留在历史里**。
+下表演示 6 轮，每轮新增一条 ~120 token 的工具结果，看上下文怎么涨。
+
+这就是为什么"长会话 Agent"必须配 `SummarizationMiddleware` 或 `ContextEditingMiddleware`：
+不是优雅问题，是**能不能继续用**的问题。
+
+@@ code
+BASE = [SystemMessage("你是电商履约 Agent。"), HumanMessage(task_layer)]
+sizes = []
+convo = list(BASE)
+for round_no in range(1, 7):
+    convo.append(HumanMessage(f"第 {round_no} 轮：继续查证"))
+    convo.append(ToolMessage(content=json.dumps({"round": round_no, "detail": "x" * 220}, ensure_ascii=False),
+                            tool_call_id=f"r{round_no}", name="query_inventory"))
+    convo.append(scripted_model("已获取第 %d 轮证据" % round_no).invoke([HumanMessage("总结")]))
+    sizes.append({"轮次": round_no, "消息数": len(convo), "上下文 token": count_message_tokens(convo)})
+
+table(sizes)
+bar = "".join("▇" for _ in range(sizes[-1]["上下文 token"] // 20))
+print("\n最终上下文规模：", bar, f"({sizes[-1]['上下文 token']} tokens)")
+
+@@ md
+## 6. 反模式清单
+
+| 反模式 | 后果 | 正确做法 |
+| --- | --- | --- |
+| 把 16 个工具全挂上 | 选错工具 + 白烧 token | 按角色/任务挂子集 |
+| 全量画像 JSON 注入 | 每轮固定成本高 | 摘要画像（5% 配额） |
+| 工具结果原样进上下文 | 一条日志吃光窗口 | 结构化 + 截断 + 落盘引用 |
+| 历史只增不减 | 成本线性涨、注意力稀释 | 摘要 + keep 最近 N 轮 |
+| 检索 top-10 全塞 | 噪声压过信号 | top-3 + 重排 + 去重 |
+| 上下文顺序混乱 | 关键信息"埋"在中间 | 结构化分区，关键约束放头尾 |
+
+@@ md
+## 小结
+
+- **上下文是有限预算**：先测量（逐层 token），再分配（配额表），最后裁剪（结构化 > 截断 > 摘要 > 引用兜底）。
+- **六层各有作者**：System/Task/Tools/Memory/History/Retrieval，治理动作也不同；工具层既是成本也是准确率问题。
+- **压缩的优先级**：能结构化提取就不要摘要（摘要会引入幻觉），能落盘引用就不要硬截断（截断会丢线索）。
+- **`SummarizationMiddleware` 解决历史膨胀**，按 token 触发更稳（`trigger=("tokens", 4000)`），`keep` 保留最近原文。
+- **结构化模板（XML 分区）** 让上下文可定位、可填充、可审计，是复杂 Agent 的默认写法。
+
+## 练习
+
+1. 给 `fit_budget` 增加"按信息密度排序"的自动裁剪：当总量超预算时，优先砍 Retrieval 还是 History？用一次真实任务的 token 数据论证你的选择。
+2. 把第 1 节六层上下文改成"只挂 3 个工具 + top-2 检索 + 摘要画像"，重新测总 token，并说明哪些能力可能因此下降。
+3. 设计一个"上下文快照"函数：在每次模型调用前记录各层 token 与内容摘要（截断），用于线上排查"为什么这一轮答错了"。

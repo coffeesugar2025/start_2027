@@ -1,0 +1,496 @@
+@@ md
+# 03_04 成本、延迟与缓存：把每一分钱和每一毫秒算清楚
+
+> 「这个 Agent 上线后每月多少钱？」—— 回答不了这个问题的方案，过不了评审。
+
+成本与延迟是同一件事的两面：**它们都由「token 数 × 调用次数」决定**。所以本节的主线是：
+
+```
+先量（token）→ 再定价（成本表）→ 再减量（缓存/批处理）→ 再看尾部（延迟分布）→ 最后设闸（预算护栏）
+```
+
+| 环节 | 手段 | 典型收益 |
+| --- | --- | --- |
+| 减少调用次数 | 精确缓存、语义缓存 | 命中率 20~35% |
+| 减少单价 | 路由到便宜模型（03_03）、批处理 API | 50~90% |
+| 减少 token | 上下文裁剪、结构化输出、限制 `max_tokens` | 20~40% |
+| 控住长尾 | 超时 + 降级 + 预算护栏 | 防事故 |
+
+@@ code
+import hashlib
+import math
+import random
+import time
+
+from agent_learning.config import ARTIFACTS_DIR
+from agent_learning.models import MODEL_CATALOG, get_model
+from agent_learning.nb import banner, section
+from agent_learning.tokens import count_message_tokens, count_tokens, estimate_cost
+
+banner("03_04 成本 · 延迟 · 缓存", "token 计数 → 成本表 → 缓存 → 批处理 → 延迟分布 → 预算护栏")
+count_tokens("预热分词器")
+print(get_model(script=["ok"]).invoke("ping").content)
+
+
+def _w(text) -> int:
+    import unicodedata
+
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in str(text))
+
+
+def grid(rows: list[dict], columns=None, limit: int = 12) -> None:
+    cols = list(columns or rows[0].keys())
+    width = {c: max(_w(c), max(_w(r.get(c, "")) for r in rows[:limit])) for c in cols}
+
+    def line(values) -> str:
+        return "  ".join(str(v) + " " * (width[c] - _w(v)) for c, v in zip(cols, values))
+
+    print(line(cols))
+    print("  ".join("-" * width[c] for c in cols))
+    for row in rows[:limit]:
+        print(line([row.get(c, "") for c in row]))
+
+
+@@ md
+## 1. Token 计数：一切成本的原子单位
+
+按字符算成本是新人最常犯的错。同一段「意思」在不同语言下 token 数差 2~3 倍：
+
+| 内容 | 字符数 | token 数 | 每字符 token |
+| --- | --- | --- | --- |
+| 中文（含订单号） | 31 | 23 | 0.74 |
+| 英文句子 | 80 | 18 | 0.23 |
+| JSON（标点密集） | 77 | 23 | 0.30 |
+| 代码片段 | 78 | 24 | 0.31 |
+
+**一条经验**：纯中文 ≈ 1 字 1 token（夹数字/英文会更低），英文 ≈ 4 字符 1 token。
+所以「`len(text) / 4`」这套估算法只对英文成立，对中文会少算 3 倍 —— 预算直接算错。
+
+精确值要用 tiktoken（`cl100k_base`），无网络时 `count_tokens` 会自动降级成估算公式。
+再加一个容易漏的：**每条消息有 4 token 的固定开销**（角色/分隔符），10 条历史就是 40 token。
+
+@@ code
+section("1.1 不同语言的 token 密度")
+
+samples = {
+    "中文": "订单 SO20240512001 库存不足，请从就近仓库调拨。",
+    "英文": "Order SO20240512001 is out of stock, please transfer from the nearest warehouse.",
+    "JSON": '{"order_id":"SO20240512001","status":"pending","qty":20,"reason":"stock_out"}',
+    "代码": "def route(task):\n    return task['tokens'] > 128000 and 'gemini' or 'deepseek'",
+}
+rows = []
+for kind, text in samples.items():
+    tk = count_tokens(text)
+    rows.append({"类型": kind, "字符数": len(text), "token": tk, "每字符token": f"{tk / len(text):.2f}"})
+grid(rows, columns=["类型", "字符数", "token", "每字符token"])
+
+zh = samples["中文"]
+print(f"→ 中文用 len/4 估算得 {len(zh) / 4:.1f}，实际 {count_tokens(zh)}，少算 {count_tokens(zh) / (len(zh) / 4):.1f} 倍")
+print("  英文用 len/4 估算得", f"{len(samples['英文']) / 4:.1f}", "实际", count_tokens(samples["英文"]), "→ 基本可用")
+
+@@ code
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+section("1.2 一次 Agent 调用的 token 拆解（谁在吃你的预算）")
+
+messages = [
+    SystemMessage(content="你是有 16 个工具的电商履约助手，必须遵守 SOP，写操作需审批。" + "规则说明。" * 30),
+    HumanMessage(content="订单 SO20240512001 库存不足，客户催发货，怎么处理？"),
+    AIMessage(content="我先查订单和库存。"),
+]
+TOOL_SCHEMA_TOKENS = 1_200   # 16 个工具 JSON schema 的实测均值
+RETRIEVAL_TOKENS = 1_800     # 检索到的 3 份 SOP 片段
+OUTPUT_TOKENS = 400
+
+parts = {
+    "system": count_tokens(messages[0].content),
+    "tools(schema)": TOOL_SCHEMA_TOKENS,
+    "history": count_message_tokens(messages[1:]),
+    "retrieval": RETRIEVAL_TOKENS,
+    "输出": OUTPUT_TOKENS,
+}
+total = sum(parts.values())
+rows = [{"部分": k, "token": v, "占比": f"{v / total:.0%}"} for k, v in parts.items()]
+grid(rows, columns=["部分", "token", "占比"])
+
+overhead = parts["system"] + parts["tools(schema)"] + parts["retrieval"]
+print(f"\n合计 {total} token / 轮；system+工具+检索 = {overhead} token，占 {overhead / total:.0%}")
+print("→ 工具 schema 和检索片段是隐形大头：工具越多、检索越多，单轮越贵")
+
+@@ md
+## 2. 成本表：把 token 翻译成钱
+
+单价一律按 **美元 / 1M token**，这是所有厂商的统一口径。算成本只有两个公式：
+
+```
+单次成本 = 输入 token / 1e6 × 输入单价 + 输出 token / 1e6 × 输出单价
+月成本   = 单次成本 × 日调用量 × 30
+```
+
+三个必须记住的比例（来自 `MODEL_CATALOG`）：
+
+- 输出比输入贵 **4~5 倍** → 让模型「少说话」比压缩 prompt 更省钱；
+- 最贵与最便宜差 **200 倍以上**（Claude 输出 15.0 vs qwen 本地 0）；
+- 缓存命中的输入通常按 **10%~25%** 计价（各家不同），所以缓存是**利润率最高**的优化。
+
+@@ code
+section("2.1 四类工作负载的日成本（按日 10 万次调用估算）")
+
+workloads = [
+    {"name": "工单分类", "model": "gpt-4.1-mini", "tin": 300, "tout": 20, "qps_day": 100_000},
+    {"name": "字段抽取", "model": "deepseek-chat", "tin": 1_800, "tout": 200, "qps_day": 100_000},
+    {"name": "客服回复", "model": "gpt-4.1-mini", "tin": 2_500, "tout": 500, "qps_day": 50_000},
+    {"name": "长文摘要", "model": "gemini-2.5-flash", "tin": 180_000, "tout": 800, "qps_day": 2_000},
+]
+rows, day_total = [], 0.0
+for wl in workloads:
+    spec = MODEL_CATALOG[wl["model"]]
+    per = estimate_cost(wl["tin"], wl["tout"], spec["input"], spec["output"])
+    day = per * wl["qps_day"]
+    day_total += day
+    rows.append({
+        "负载": wl["name"], "模型": wl["model"],
+        "输入": wl["tin"], "输出": wl["tout"],
+        "单次$": f"{per:.5f}",
+        "日调用": f'{wl["qps_day"]:,}',
+        "日成本$": f"{day:.2f}",
+        "月成本$": f"{day * 30:.0f}",
+    })
+grid(rows, columns=["负载", "模型", "输入", "输出", "单次$", "日调用", "日成本$", "月成本$"])
+print(f"\n合计 : 日 ${day_total:.2f} / 月 ${day_total * 30:.0f}")
+print("注意「长文摘要」只占 2% 的调用量，却贡献了 "
+      f"{estimate_cost(180_000, 800, 0.30, 2.50) * 2_000 / day_total:.0%} 的成本 —— 成本优化要先看 token 分布，不是调用量")
+
+@@ md
+## 3. 缓存：最便宜的优化
+
+| 类型 | 命中条件 | 命中率 | 风险 |
+| --- | --- | --- | --- |
+| **精确缓存**（exact） | prompt 完全一致（hash 相等） | 5~15%（重复的批处理任务能到 40%） | 几乎无风险，但要求输入完全一致 |
+| **语义缓存**（semantic） | 向量余弦 ≥ 阈值 | 20~35% | **误命中**：意思不同但向量近 → 答错 |
+| **厂商前缀缓存**（prompt cache） | 前缀一致 | 自动 | 无；但只对「长且稳定的前缀」有效 |
+
+工程上的组合拳是「**三层一起上**」：
+
+1. 稳定的 system + 工具 schema 放最前面 → 吃厂商前缀缓存（命中部分按 10~25% 计价）；
+2. 业务问答加精确缓存（key = 归一化后的 prompt hash）；
+3. 高频同义问法加语义缓存，但**阈值必须用标注样本调**，且只对「可容忍近似答案」的任务开启。
+
+@@ code
+class ExactCache:
+    """精确缓存：key = 归一化 prompt 的 sha256 前缀。"""
+
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+        self.hits = 0
+        self.misses = 0
+
+    @staticmethod
+    def key(prompt: str) -> str:
+        norm = " ".join(prompt.lower().split())  # 归一化空白与大小写
+        return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+    def get_or_call(self, prompt: str, fn) -> str:
+        k = self.key(prompt)
+        if k in self.store:
+            self.hits += 1
+            return self.store[k]
+        self.misses += 1
+        value = fn(prompt)
+        self.store[k] = value
+        return value
+
+
+section("3.1 精确缓存：100 次请求里有 40 个唯一 prompt")
+cache = ExactCache()
+rng = random.Random(3)
+prompts = [f"订单 SO2024051{i:04d} 什么时候发货？" for i in range(40)]
+requests = prompts + [rng.choice(prompts) + ("" if i % 5 else " ") for i in range(60)]
+
+cost_no_cache = 0.0
+for p in requests:
+    cache.get_or_call(p, lambda x: "48 小时内发货")
+
+hit_rate = cache.hits / len(requests)
+print(f"  唯一 prompt {len(prompts)} / 总请求 {len(requests)}")
+print(f"  命中 {cache.hits} 次，未命中 {cache.misses} 次，命中率 {hit_rate:.1%}")
+print(f"  无效调用从 {len(requests)} 次降到 {cache.misses} 次，成本降到 {cache.misses / len(requests):.0%}")
+
+@@ code
+from agent_learning.offline import HashingEmbeddings
+
+section("3.2 语义缓存：阈值必须用标注样本调，不能拍脑袋")
+
+emb = HashingEmbeddings(dim=384)
+
+
+def cosine(a, b) -> float:
+    return sum(x * y for x, y in zip(a, b))  # 哈希向量已 L2 归一化
+
+
+# (query_a, query_b, 是否同义可复用) —— 6 组同义 + 6 组「同业务域但答案不同」
+pairs = [
+    ("订单什么时候发货", "这个订单何时能发货", 1),
+    ("怎么申请退款", "退款流程是什么", 1),
+    ("库存还有多少", "还剩多少库存", 1),
+    ("为什么还没到", "我的包裹怎么还没到", 1),
+    ("能改收货地址吗", "可以修改收货地址吗", 1),
+    ("发票怎么开", "如何开具发票", 1),
+    ("订单什么时候发货", "怎么申请退款", 0),
+    ("库存还有多少", "发票怎么开", 0),
+    ("能改收货地址吗", "订单什么时候发货", 0),
+    ("为什么还没到", "库存还有多少", 0),
+    ("退款要多久到账", "退款怎么申请", 0),      # 都含「退款」，字面很近但答案完全不同
+    ("发票怎么开", "能改收货地址吗", 0),
+    ("订单什么时候发货", "订单的发票怎么开", 0),  # 字面重合度很高，语义完全不同
+    ("退款要多久到账", "退款可以退多少", 0),
+]
+
+
+def evaluate(threshold: float) -> dict:
+    tp = fp = fn = 0
+    for a, b, label in pairs:
+        sim = cosine(emb.embed_query(a), emb.embed_query(b))
+        if sim >= threshold:
+            tp += label
+            fp += 1 - label
+        elif label:
+            fn += 1
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    return {"阈值": threshold, "命中(TP)": tp, "误命中(FP)": fp, "漏命中(FN)": fn,
+            "精确率": f"{precision:.0%}", "召回率": f"{recall:.0%}", "F1": f"{f1:.2f}"}
+
+
+rows = [evaluate(t) for t in (0.2, 0.3, 0.4, 0.5, 0.6)]
+grid(rows, columns=["阈值", "命中(TP)", "误命中(FP)", "漏命中(FN)", "精确率", "召回率", "F1"])
+print("→ 阈值越低命中率越高，但「误命中」= 给客户答错政策，代价远大于省下的那点钱")
+
+@@ md
+**缓存的四个坑**（比命中率更重要）：
+
+1. **缓存了会变的东西**：库存、价格、订单状态每分钟在变。缓存 key 里必须带**版本/时间窗**，
+   或者只缓存「政策类」问答（SOP、退款规则），不缓存「实时数据类」。
+2. **多租户串号**：key 里漏了 `tenant_id`，A 公司的答案返给 B 公司 = 数据泄露。这是**安全事件**，不是 bug。
+3. **归一化过猛**：把 `SO20240512001` 和 `SO20240512002` 归一化掉 → 张冠李戴。数字/ID 必须保留。
+4. **没有 TTL**：缓存永久有效，等于把半年前的答案发给今天的客户。至少配 24h TTL + 手动失效接口。
+
+> 上表的数字还说明另一件事：`HashingEmbeddings` 只抓「字面重合」，
+> **真正的语义改写抓不住**（"怎么申请退款" vs "退款流程是什么" 只有 0.33 相似度）。
+> 生产必须换成真实 embedding 模型 —— 但换模型之后**阈值要重新标定**，不能照搬。
+
+@@ md
+## 4. 批处理 vs 逐条：吞吐换延迟
+
+| 维度 | 逐条（online） | 批处理（batch） |
+| --- | --- | --- |
+| 延迟 | 秒级 | 分钟~小时级 |
+| 单价 | 1x | **0.5x**（主流厂商 Batch API 折扣） |
+| 吞吐 | 受并发限制 | 高 |
+| 适用 | 用户正在等 | 离线打标、日志分析、报表、批量摘要 |
+
+判断标准只有一句：**用户是不是在等这个结果？** 不等 → 立刻批处理，省一半钱。
+它还决定了重试策略：批处理失败可以整体重跑，逐条失败必须单条重试。二者完全不同。
+
+@@ code
+section("4.1 20 条任务：逐条 vs 批处理（真实计时，单次延迟按 8ms 模拟）")
+
+def call_once(item: str, latency: float = 0.008) -> str:
+    time.sleep(latency)
+    return item.upper()
+
+
+items = [f"log-{i:03d}" for i in range(20)]
+
+t0 = time.perf_counter()
+for it in items:
+    call_once(it)
+seq_ms = (time.perf_counter() - t0) * 1000
+
+t0 = time.perf_counter()
+for start in range(0, len(items), 5):        # 5 条一批，共 4 批
+    batch = items[start : start + 5]
+    time.sleep(0.008 * 1.6)                  # 批量一次请求，单条边际成本更低但固定开销在
+    [it.upper() for it in batch]
+batch_ms = (time.perf_counter() - t0) * 1000
+
+PRICE_PER_1K = 0.0012 * 1_000 / 1_000        # 假设单条 1k token 的成本
+rows = [
+    {"方式": "逐条 20 次", "调用数": 20, "耗时ms": f"{seq_ms:.0f}", "单条均摊ms": f"{seq_ms / 20:.1f}",
+     "折扣": "1.0x", "成本$": f"{20 * PRICE_PER_1K:.5f}"},
+    {"方式": "批量 4 批×5", "调用数": 4, "耗时ms": f"{batch_ms:.0f}", "单条均摊ms": f"{batch_ms / 20:.1f}",
+     "折扣": "0.5x", "成本$": f"{20 * PRICE_PER_1K * 0.5:.5f}"},
+]
+grid(rows, columns=["方式", "调用数", "耗时ms", "单条均摊ms", "折扣", "成本$"])
+print(f"\n调用数降到 1/5，墙钟时间降到 {batch_ms / seq_ms:.0%}，成本省 50%")
+print("代价：批处理通常要等 1~24 小时才返回 —— 只适合「用户不等」的任务")
+
+@@ md
+## 5. 延迟拆解：p50 好看没用，要看 p95
+
+一次 LLM 调用的延迟不是单一数字，而是五段之和：
+
+```
+总延迟 = 排队 + 网络(RTT) + 预填充(prefill, ∝ 输入 token) + 生成(decode, ∝ 输出 token) + 重试惩罚
+```
+
+| 段 | 典型值 | 优化手段 |
+| --- | --- | --- |
+| 排队 | 0~2000ms（**长尾主要来源**） | 提高并发配额、限流、错峰 |
+| 网络 | 20~200ms | 就近区域、连接复用（keep-alive） |
+| 预填充 | 50~500ms（长 prompt 更明显） | 前缀缓存、裁剪上下文 |
+| 生成 | 20~50ms/token | 限制 `max_tokens`、流式 |
+| 重试 | 一次就是 1 倍 | 熔断、降低重试次数 |
+
+**为什么 p95 而不是 p50**：p50 是「正常情况」，用户投诉永远来自 p95 和 p99。
+如果 p50=900ms、p95=4200ms，说明有 5% 的请求在排队或重试 —— 这才是要修的地方。
+
+@@ code
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+section("5.1 模拟 100 次调用的延迟分布（对数正态主体 + 8% 排队长尾）")
+
+rng = random.Random(42)
+latencies = []
+for _ in range(100):
+    base = rng.lognormvariate(math.log(800), 0.30)   # 主体 ~800ms
+    if rng.random() < 0.08:                          # 8% 排队/重试长尾
+        base += rng.uniform(2_500, 5_000)
+    latencies.append(base)
+
+lat_sorted = sorted(latencies)
+
+
+def pct(p: float) -> float:
+    idx = min(int(round(p / 100 * (len(lat_sorted) - 1))), len(lat_sorted) - 1)
+    return lat_sorted[idx]
+
+
+print(f"  p50={pct(50):.0f}ms  p90={pct(90):.0f}ms  p95={pct(95):.0f}ms  p99={pct(99):.0f}ms  max={max(latencies):.0f}ms")
+print(f"  p95/p50 = {pct(95) / pct(50):.1f}x；均值 {sum(latencies) / len(latencies):.0f}ms 看起来「还好」，"
+      f"但每 100 个用户就有 5 个在等 {pct(95):.0f}ms 以上")
+
+fig, ax = plt.subplots(figsize=(6.4, 2.8), dpi=110)
+ax.hist(latencies, bins=24, color="#4C78A8", edgecolor="white")
+for p, color in [(50, "#54A24B"), (95, "#E45756")]:
+    ax.axvline(pct(p), color=color, linestyle="--", linewidth=1.2, label=f"p{p}={pct(p):.0f}ms")
+ax.set_xlabel("latency (ms)")
+ax.set_ylabel("count")
+ax.set_title("100 simulated LLM call latencies")
+ax.legend(fontsize=8)
+fig.tight_layout()
+fig_dir = ARTIFACTS_DIR / "figs"
+fig_dir.mkdir(parents=True, exist_ok=True)
+fig_path = fig_dir / "03_04_latency.png"
+fig.savefig(fig_path)
+plt.close(fig)
+
+from IPython.display import Image, display
+
+display(Image(filename=str(fig_path)))
+
+@@ md
+## 6. 预算护栏：让成本有「物理上限」
+
+没有护栏的 Agent 一定会在某天烧掉一笔钱（循环调用、超长上下文、批量重跑）。
+护栏要分三道，缺一不可：
+
+| 时机 | 检查 | 动作 |
+| --- | --- | --- |
+| **事前** | 单次预估是否超单任务预算 | 超了就换便宜模型 / 拆任务 / 拒绝 |
+| **事中** | 累计花费是否超任务预算 | 熔断当前任务，返回部分结果 |
+| **事后** | 日/月总量是否超租户额度 | 告警 + 限流（不是等账单出来） |
+
+动作优先级：**降级（换便宜模型）> 裁剪上下文 > 排队 > 拒绝**。
+直接拒绝是最差的选择 —— 用户什么都没得到，钱也没省（前面已经花了）。
+
+@@ code
+class BudgetExceeded(RuntimeError):
+    """预算超限：要么抛错熔断，要么触发降级。"""
+
+
+class BudgetGuard:
+    """带降级策略的预算护栏。"""
+
+    def __init__(self, limit_usd: float, on_exceed: str = "raise") -> None:
+        self.limit = limit_usd
+        self.on_exceed = on_exceed
+        self.spent = 0.0
+        self.degraded = 0
+
+    def check(self, est_cost: float, cheap_cost: float) -> tuple[float, bool]:
+        """返回 (本次应采用的成本, 是否降级)。"""
+        if self.spent + est_cost <= self.limit:
+            return est_cost, False
+        if self.on_exceed == "raise":
+            raise BudgetExceeded(f"已花 ${self.spent:.5f} + 本次 ${est_cost:.5f} > 上限 ${self.limit:.5f}")
+        self.degraded += 1
+        return cheap_cost, True
+
+    def charge(self, cost: float) -> None:
+        self.spent += cost
+
+
+section("6.1 硬熔断：超预算直接抛错")
+guard = BudgetGuard(limit_usd=0.002, on_exceed="raise")
+for i in range(1, 6):
+    try:
+        cost, _ = guard.check(0.0009, 0.0005)
+        guard.charge(cost)
+        print(f"  第 {i} 次：花费 ${cost:.5f}，累计 ${guard.spent:.5f} ✓")
+    except BudgetExceeded as exc:
+        print(f"  第 {i} 次：⛔ {exc}")
+        print("  → 熔断：停止当前任务，返回已完成的部分 + 提示用户")
+        break
+
+section("6.2 软降级：超预算自动换便宜模型（业务不断）")
+soft = BudgetGuard(limit_usd=0.002, on_exceed="degrade")
+for i in range(1, 6):
+    cost, degraded = soft.check(0.0009, 0.0004)
+    soft.charge(cost)
+    print(f"  第 {i} 次：{'降级到 cheap' if degraded else '主模型'}  花费 ${cost:.5f}  累计 ${soft.spent:.5f}")
+print(f"\n  降级 {soft.degraded} 次，业务未中断，总花费 ${soft.spent:.5f}（硬熔断只能完成 2 次）")
+print(f"  注意：软降级允许超支 ${soft.spent - 0.002:.5f}（超上限 {soft.spent / 0.002 - 1:.0%}）——")
+print("  这是有意的取舍：宁可小幅超预算保住业务，也不要让 3 个用户只得到 2 个答案；硬上限由「事后告警 + 限流」兜")
+
+@@ md
+## 工程结论
+
+| 优化手段 | 收益 | 风险 | 上线顺序 |
+| --- | --- | --- | --- |
+| 精确缓存 | 调用数 −20~40% | 低（注意 TTL/租户 key） | 1 |
+| 前缀缓存（厂商） | 输入成本 −50~75% | 无 | 1 |
+| 限制 `max_tokens` + 结构化输出 | 输出成本 −30% | 低 | 2 |
+| 路由到便宜模型（03_03） | 成本 −50~90% | 质量下降 | 3 |
+| 批处理 | 单价 −50% | 延迟到小时级 | 4（离线任务） |
+| 语义缓存 | 调用数 −20~35% | **误命中答错** | 5（有标注集再上） |
+
+三个数字要背下来：
+
+1. **输出比输入贵 4~5 倍** → 优化输出比优化输入划算；
+2. **p95 常常是 p50 的 3~5 倍** → 只报均值等于隐藏问题；
+3. **缓存命中部分的输入按 10~25% 计价** → 这是利润率最高的优化，但**必须带失效机制**。
+
+## 小结
+
+1. **token 是一切成本的原子单位**：中文 ≈1 字 1 token、英文 ≈4 字符 1 token，JSON/代码更贵；
+   每条消息还有 4 token 固定开销，10 条历史 = 40 token。
+2. **一次 Agent 调用的成本大头往往不是用户输入**：本例 system 155 + 工具 schema 1200 + 检索 1800，占 88%。
+3. **成本表按「输入/输出/调用量」三列算**：长文摘要只占 2% 调用量却贡献 41% 成本 → 优化先看 token 分布。
+4. **缓存三层组合**（厂商前缀缓存 + 精确缓存 + 语义缓存），语义缓存的阈值必须用标注样本调，且 key 里要带租户与版本。
+5. **批处理省 50% 单价，代价是延迟到小时级**；判断标准是「用户是否在等」。
+6. **延迟看 p95/p99 不看均值**：本例 p95/p50≈1.8x、p99 达 5s，均值 1s 把长尾完全抹平了。
+7. **预算护栏三道（事前/事中/事后）**，动作优先级：降级 > 裁剪 > 排队 > 拒绝；软降级允许小幅超支，硬上限靠事后告警+限流。
+
+## 练习
+
+1. 给 `ExactCache` 加上 TTL 与 `tenant_id` 命名空间，并写一个单元测试证明
+   「不同租户的相同 prompt 不会互相命中」。思考：TTL 设成 1 小时对哪些业务是灾难？
+2. 用本节的 `pairs` 扩充到 30 组，重新扫阈值 0.5~0.95，画出「阈值-F1」曲线，找出最优点。
+   再想想：如果误命中的代价是「给客户答错退款政策」，阈值应该比 F1 最优点高还是低？
+3. 把 `BudgetGuard` 扩展成「按租户」的额度管理：`gold=10$/天`、`free=0.5$/天`，
+   超额时 `gold` 降级、`free` 排队。写一段 20 次调用的模拟，输出每类租户的最终花费与被拒次数。

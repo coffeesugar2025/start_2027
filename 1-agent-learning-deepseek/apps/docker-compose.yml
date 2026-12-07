@@ -1,0 +1,18 @@
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: apps/backend/Dockerfile
+    image: agent-platform:0.1.0
+    ports:
+      - "8000:8000"
+    environment:
+      # 不填 Key 就是离线模式；也可以挂载 ../.env
+      MODEL_PROVIDER: ${MODEL_PROVIDER:-}
+      AGENT_LEARN_OFFLINE: ${AGENT_LEARN_OFFLINE:-1}
+    volumes:
+      - platform-data:/app/artifacts
+    restart: unless-stopped
+
+volumes:
+  platform-data:

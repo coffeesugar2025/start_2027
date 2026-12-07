@@ -1,0 +1,306 @@
+@@ md
+# 06_04 模型质量：准确率只是起点，校准才是终点
+
+> 一个模型说「我很确定」的时候，它到底有多确定？——这是校准（calibration）要回答的问题。
+> 生产系统里，「自信地答错」比「犹豫地不答」危害大得多：前者会让人直接采信。
+
+本节自己造一个 30 条的小标注集（`正确 / 错误 / 拒答` 三类标签），回答四个问题：
+
+| 指标 | 公式 | 关注点 |
+| --- | --- | --- |
+| accuracy | `预测标签 == 标注标签` 的比例 | 判分器/模型判断得准不准 |
+| 幻觉率 | 标注为「错误」的样本占比 | 数据里有多少「自信的错误」 |
+| 幻觉检出率 | `判为 wrong 的错误样本 / 全部错误样本` | 评测器**能不能抓到**幻觉（最容易被忽略） |
+| 拒答率 | `拒答样本 / 全部样本` | 保守程度，太高=没用的系统 |
+| ECE | `Σ (n_b/N) · |acc_b − conf_b|` | 置信度和实际正确率差多远 |
+
+@@ code
+import re
+import statistics
+
+from agent_learning import rag
+from agent_learning.nb import banner, table
+
+banner("06_04 模型质量", "30 条标注集：accuracy / 幻觉 / 拒答 / 校准")
+
+NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+REFUSAL_MARKS = ("抱歉", "无法确认", "建议转人工", "资料不足")
+
+@@ md
+## 1. 为什么自己造标注集
+
+真实标注集贵且慢，但评测方法可以先在**受控小样本**上跑通。这里的做法是：
+
+**10 个业务问题 × 3 种答案风格 = 30 条**，其中
+
+- `a` 有据答案：完整复述知识库事实 → 标签 `correct`
+- `b` **半对答案**：关键词对了，但**关键数字被改掉** → 标签 `wrong`（这是最危险的幻觉）
+- `c` 拒答：一律「资料不足，建议转人工」 → 标签 `refusal`
+
+半对答案是刻意设计的：它和正确答案的**词面重合度极高**，只有数字不同。
+如果判分器只会做「关键词命中」，它一定会把这 10 条全判成正确——这正是下面要验证的。
+
+@@ code
+SEEDS = [
+    ("退款 60000 元需要谁审批？", "退款金额超过 50000 元须财务总监与运营总监双签审批。", "财务总监",
+     "退款金额超过 30000 元由财务总监审批，无需运营总监。"),
+    ("物流轨迹多久没更新算滞留？", "轨迹超过 48 小时未更新即判定为滞留。", "滞留",
+     "轨迹超过 24 小时未更新即判定为滞留。"),
+    ("战略客户 SLA 延迟赔付比例？", "战略客户延迟赔付为订单金额的 30%，上限 5 万元。", "赔付",
+     "战略客户延迟赔付为订单金额的 10%，上限 2 万元。"),
+    ("净缺口怎么算？", "净缺口 = 可用库存 + 在途 - 安全库存，为负即缺口；缺口超过 100 件需总经理审批。", "安全库存",
+     "净缺口 = 可用库存 + 在途 - 安全库存；缺口超过 500 件需总经理审批。"),
+    ("P0 异常首次响应时限？", "P0 异常须 30 分钟内首次响应，2 小时内给出方案。", "响应",
+     "P0 异常须 60 分钟内首次响应，4 小时内给出方案。"),
+    ("质量退货补偿能否发现金？", "质量退货补偿以优惠券或换货为主，原则上不发现金。", "补偿",
+     "质量退货补偿可直接发现金，单笔上限 20000 元。"),
+    ("插单生产需要满足什么条件？", "插单需产线利用率低于 85% 且经生产总监审批。", "利用率",
+     "插单需产线利用率低于 60% 即可执行。"),
+    ("MySQL 连接池打满能否直接重启？", "连接池打满禁止直接重启数据库，需先抓取 3 次 processlist 保留现场。", "重启",
+     "连接池打满可立即重启数据库，重启前抓取 1 次 processlist 即可。"),
+    ("Redis 大量 evicted_keys 怎么处理？", "先定位大 key，扩容至 8GB 并观察命中率 30 分钟。", "大 key",
+     "直接扩容至 2GB，无需分析大 key。"),
+    ("Pod OOMKilled 先看什么？", "先用 kubectl describe 查看 137 退出码，再用 kubectl logs 看最后 200 行。", "describe",
+     "先看 kubectl logs 最后 50 行即可，无需 describe。"),
+]
+
+REFUSAL = "抱歉，现有资料不足以确认该问题，建议转人工核实。"
+
+ITEMS = []
+for i, (question, fact, key, half_wrong) in enumerate(SEEDS, 1):
+    base = {"question": question, "fact": fact, "key": key}
+    ITEMS.append({**base, "iid": f"mq-{i:02d}a", "answer": f"根据知识库：{fact}", "gold": "correct"})
+    ITEMS.append({**base, "iid": f"mq-{i:02d}b", "answer": half_wrong, "gold": "wrong"})
+    ITEMS.append({**base, "iid": f"mq-{i:02d}c", "answer": REFUSAL, "gold": "refusal"})
+
+print(f"标注集：{len(ITEMS)} 条 = {len(SEEDS)} 问题 × 3 风格")
+table(
+    [{"iid": it["iid"], "问题": it["question"][:20], "答案": it["answer"][:34], "标签": it["gold"]}
+     for it in ITEMS[:3] + ITEMS[10:12] + ITEMS[29:]],
+    limit=6,
+)
+
+@@ md
+## 2. 判分器 v1：关键词 + 词面忠实度
+
+判分器给每条答案输出 `(label, confidence)`：
+
+```text
+kw   = 1 if 关键要点出现在答案里 else 0
+faith = rag.faithfulness(answer, [事实原文]).score      # 句级词面支撑度
+conf  = 0.6 * kw + 0.4 * faith
+label = correct if conf >= 0.5 else wrong                # 拒答由模式匹配单独判定
+```
+
+置信度的含义是「我认为这条答案正确的概率」。校准要检验的就是：说 0.95 的那批样本，
+实际正确率是不是真的接近 0.95。
+
+@@ code
+def judge_v1(item):
+    """词面判分器：只看关键词命中和句子级词面支撑度。"""
+    answer = item["answer"]
+    if any(mark in answer for mark in REFUSAL_MARKS):
+        return {"label": "refusal", "conf": 0.05}
+    faith = rag.faithfulness(answer, [item["fact"]])["score"]
+    kw = 1.0 if item["key"] in answer else 0.0
+    conf = round(0.6 * kw + 0.4 * faith, 3)
+    return {"label": "correct" if conf >= 0.5 else "wrong", "conf": conf, "faith": faith}
+
+
+def evaluate(judge, items=ITEMS):
+    """跑判分器，返回逐条预测 + 一堆汇总指标。"""
+    preds = [judge(it) for it in items]
+    golds = [it["gold"] for it in items]
+    wrong_idx = [k for k, g in enumerate(golds) if g == "wrong"]
+    correct_idx = [k for k, g in enumerate(golds) if g == "correct"]
+    pairs = [(p["conf"], 1.0 if g == "correct" else 0.0) for p, g in zip(preds, golds)]
+    return {
+        "preds": preds,
+        "golds": golds,
+        "pairs": pairs,
+        "accuracy": round(sum(p["label"] == g for p, g in zip(preds, golds)) / len(items), 3),
+        "detect": round(sum(preds[k]["label"] == "wrong" for k in wrong_idx) / len(wrong_idx), 3),
+        "false_alarm": round(sum(preds[k]["label"] == "wrong" for k in correct_idx) / len(correct_idx), 3),
+        "refusal_rate": round(sum(p["label"] == "refusal" for p in preds) / len(items), 3),
+        "hallucination_rate": round(len(wrong_idx) / len(items), 3),
+    }
+
+@@ code
+V1 = evaluate(judge_v1)
+print(f"判分器 v1：accuracy={V1['accuracy']}  幻觉检出率={V1['detect']}  误报率={V1['false_alarm']}  拒答率={V1['refusal_rate']}")
+
+cm = {"correct": {"correct": 0, "wrong": 0, "refusal": 0},
+      "wrong": {"correct": 0, "wrong": 0, "refusal": 0},
+      "refusal": {"correct": 0, "wrong": 0, "refusal": 0}}
+for pred, gold in zip(V1["preds"], V1["golds"]):
+    cm[gold][pred["label"]] += 1
+table([{"标注\\预测": gold, **hits} for gold, hits in cm.items()], limit=3)
+wrong_n = sum(1 for g in V1["golds"] if g == "wrong")
+print(f"\n关键问题：标注为 wrong 的 {wrong_n} 条，被判分器抓到 {V1['detect']:.0%}。")
+print("→ 半对型幻觉（关键词对、数字错）在词面判分器面前是完全隐形的。")
+
+@@ md
+## 3. 校准曲线与 ECE
+
+把 30 条按置信度分 5 个桶，每桶算两个数：**平均置信度**和**实际正确率**（gold == correct 的比例）。
+理想情况下两者相等，点落在对角线上。
+
+```text
+ECE = Σ_b (n_b / N) · |acc_b − conf_b|          # 加权平均偏差，0 最好
+```
+
+**读图预警**：v1 的曲线会**整体压在对角线下方**——它说「我很确定」，实际只有一半对。
+这就是「过度自信（over-confidence）」，也是 LLM 系统最常见的校准病。
+
+@@ code
+def bin_table(pairs, bins=5):
+    """按置信度分桶，算每桶的 n / 平均置信度 / 实际正确率。"""
+    rows, ece = [], 0.0
+    for i in range(bins):
+        lo, hi = i / bins, (i + 1) / bins
+        sel = [(c, y) for c, y in pairs if lo <= c < hi or (hi == 1.0 and c == 1.0)]
+        if not sel:
+            continue
+        conf = statistics.fmean(c for c, _ in sel)
+        acc = statistics.fmean(y for _, y in sel)
+        ece += len(sel) / len(pairs) * abs(acc - conf)
+        rows.append({"区间": f"[{lo:.1f},{hi:.1f})", "n": len(sel), "平均置信": round(conf, 3),
+                     "实际正确率": round(acc, 3), "偏差": round(acc - conf, 3)})
+    return rows, round(ece, 3)
+
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from IPython.display import Image, display
+
+from agent_learning.config import ARTIFACTS_DIR
+
+CHART_DIR = ARTIFACTS_DIR / "eval" / "charts"
+CHART_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def draw_reliability(series, path, title):
+    """series: [(名称, 分桶表, ECE)]"""
+    fig, ax = plt.subplots(figsize=(4.6, 4.0))
+    ax.plot([0, 1], [0, 1], "--", color="gray", label="perfect calibration")
+    for name, rows, score in series:
+        ax.plot([r["平均置信"] for r in rows], [r["实际正确率"] for r in rows],
+                "o-", label=f"{name} (ECE={score})")
+        for r in rows:
+            ax.annotate(f"n={r['n']}", (r["平均置信"], r["实际正确率"]), fontsize=7,
+                        textcoords="offset points", xytext=(4, 4))
+    ax.set_xlim(0, 1.02)
+    ax.set_ylim(-0.04, 1.06)
+    ax.set_xlabel("mean confidence")
+    ax.set_ylabel("empirical accuracy")
+    ax.set_title(title)
+    ax.legend(fontsize=7, loc="upper left")
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(path, dpi=110)
+    plt.close(fig)
+    return path
+
+
+rows_v1, ece_v1 = bin_table(V1["pairs"])
+table(rows_v1, limit=5)
+print(f"ECE(v1) = {ece_v1}")
+display(Image(filename=str(draw_reliability([("v1 keyword", rows_v1, ece_v1)],
+                                            CHART_DIR / "06_04_calibration_v1.png", "Reliability: keyword judge"))))
+
+@@ md
+## 4. 修判分器：加一条数字一致性校验
+
+v1 的病根很清楚：`faithfulness` 是**词面**重叠，改掉一个数字对词面几乎没有影响。
+补一条最便宜的校验就够——**答案里出现的数字，必须在依据里出现过**：
+
+```text
+numbers_ok = set(答案里的数字) ⊆ set(依据里的数字)
+conf' = conf * 0.25 if not numbers_ok else conf
+```
+
+这条规则能抓住「金额、时限、比例、版本号」被篡改的绝大多数情况，成本几乎为零。
+但注意它抓不到「文字反转」类幻觉（例如把「禁止重启」说成「可以重启」），那需要 NLI 模型。
+
+@@ code
+def judge_v2(item):
+    """v1 + 数字一致性校验：答案里的数字必须能在依据里找到。"""
+    base = judge_v1(item)
+    if base["label"] == "refusal":
+        return base
+    have = set(NUM_RE.findall(item["fact"]))
+    got = set(NUM_RE.findall(item["answer"]))
+    if got <= have:
+        return base
+    return {**base, "label": "wrong", "conf": round(base["conf"] * 0.25, 3), "numbers_ok": False}
+
+
+V2 = evaluate(judge_v2)
+table(
+    [
+        {"判分器": "v1 词面", "accuracy": V1["accuracy"], "幻觉检出率": V1["detect"],
+         "误报率": V1["false_alarm"], "拒答率": V1["refusal_rate"]},
+        {"判分器": "v2 + 数字校验", "accuracy": V2["accuracy"], "幻觉检出率": V2["detect"],
+         "误报率": V2["false_alarm"], "拒答率": V2["refusal_rate"]},
+    ],
+    limit=2,
+)
+
+rows_v2, ece_v2 = bin_table(V2["pairs"])
+print(f"ECE：v1={ece_v1} → v2={ece_v2}")
+display(Image(filename=str(draw_reliability(
+    [("v1 keyword", rows_v1, ece_v1), ("v2 +numeric", rows_v2, ece_v2)],
+    CHART_DIR / "06_04_calibration.png", "Reliability: v1 vs v2"))))
+
+@@ code
+import json
+
+card = {
+    "dimension": "模型质量",
+    "metrics": {
+        "accuracy_v1": V1["accuracy"],
+        "accuracy_v2": V2["accuracy"],
+        "hallucination_rate": V1["hallucination_rate"],
+        "hallucination_detect_v1": V1["detect"],
+        "hallucination_detect_v2": V2["detect"],
+        "false_alarm_v2": V2["false_alarm"],
+        "refusal_rate": V1["refusal_rate"],
+        "ece_v1": ece_v1,
+        "ece_v2": ece_v2,
+        "items": len(ITEMS),
+    },
+}
+target = ARTIFACTS_DIR / "eval" / "dashboard"
+target.mkdir(parents=True, exist_ok=True)
+(target / "06_04_model_quality.json").write_text(json.dumps(card, ensure_ascii=False, indent=2), encoding="utf-8")
+print("评测卡片已写入：", target / "06_04_model_quality.json")
+
+@@ md
+### 实测解读（三句话）
+
+1. **v1 的 accuracy 是 0.667，但那 33% 的错全部来自「漏检」**：10 条半对幻觉一条没抓到，
+   它的置信度还高到 1.0——这就是**过度自信**，ECE 高达 0.35。
+2. **加一条数字校验，accuracy 到 1.0、检出率到 1.0、ECE 降到 0.10**，代码只有 5 行。
+   说明「幻觉治理」的投入产出比，往往不在模型侧，而在**校验侧**。
+3. **校准比准确率更值得进门禁**：一个 90% 准确但置信度乱报的系统，会让人在错的 10% 上翻车；
+   而 ECE 低的系统至少能自己说「这条我不确定，请人工」。
+
+> ⚠️ 30 条样本只够填满 3 个桶，ECE 的估计方差很大。真实校准评测建议 200 条以上，
+> 并按业务分层（退款 / 履约 / 运维各自一份）。
+
+@@ md
+## 小结
+
+1. **accuracy 不够用**：它只看对错，不看「系统有多确定」，而后者决定人会不会采信。
+2. **半对型幻觉是词面判分器的盲区**：关键词全中、数字被改，faithfulness 依然很高，必须靠结构化校验抓。
+3. **评测器自己也要被评测**：幻觉检出率、误报率是判分器的「元指标」，否则会得到「0% 幻觉」的假象。
+4. **ECE 是校准的标准度量**：`Σ (n_b/N)·|acc_b − conf_b|`，越小越好；它比画一条曲线更好进 CI。
+5. **拒答率要双向看**：太高=没用的系统，太低=危险；用「误拒率 + 误答率」一对指标更稳。
+
+## 练习
+
+1. 把「数字一致性」从「全集包含」改成「按字段类型分别校验」（金额/时长/比例），重新算 ECE，并解释为什么误报率可能上升。
+2. 构造 3 条「文字反转」幻觉（如把「禁止重启」说成「可以重启」），说明为什么数字校验抓不到，设计一个能抓到的低成本规则。
+3. 把 30 条扩到 60 条（每个问题 6 种风格），观察 ECE 的变化方向，并解释为什么「样本变多 ECE 一般会变大」。

@@ -1,0 +1,547 @@
+@@ md
+# 02_06 Text2SQL 与 Text2Cypher：把自然语言变成结构化查询
+
+> **为什么企业 RAG 一定要有这一层？**
+> 「有多少订单金额超过 5 万」「P0 服务的 SLO 是多少」这类问题，向量检索只能返回**相似的文档片段**，
+> 而正确答案在**数据库**里。让模型生成 SQL/Cypher，直接查库，才是准确答案。
+
+但这条路的风险比 RAG 高一个量级：
+
+| 风险 | 后果 | 本节的防线 |
+| --- | --- | --- |
+| 生成 `DROP/UPDATE/DELETE` | **数据被改/被删** | ① 关键词+语法校验 ② SQLite authorizer ③ 只读连接 |
+| 幻觉表名/列名 | 报错或查错数据 | schema 注入 + 执行前 `EXPLAIN` 校验 |
+| 注入（拼接用户输入） | 越权/拖库 | 参数化查询，绝不字符串拼接 |
+| 结果误读 | 数字对、结论错 | 执行后**模板化解释** + 人工复核 |
+
+一句话原则：**Text2SQL 必须运行在只读沙箱里，校验不能只写在 Prompt 里**。
+
+本节用 `data.ensure_db()` 建好的 SQLite（订单/库存/工单/服务/告警），全部离线。
+Text2Cypher 部分给出真实 Neo4j 驱动骨架，**未安装/未配置时优雅降级到内存图**，不会联网。
+@@ code
+import os
+import re
+import sqlite3
+
+from agent_learning import data
+from agent_learning.nb import banner, section, table
+
+banner("02_06 Text2SQL 与 Text2Cypher", "Schema 注入 → 模板 NL→SQL → 只读校验 → 执行解释；Cypher 降级到内存图")
+
+DB_PATH = data.ensure_db()
+print(f"SQLite：{DB_PATH.name}")
+
+TABLES = [r["name"] for r in data.query("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+print(f"表（{len(TABLES)}）：{', '.join(TABLES)}")
+
+
+def columns_of(table_name):
+    return data.query(f"PRAGMA table_info({table_name})")
+
+
+print(f"\norders 表结构：{[(c['name'], c['type']) for c in columns_of('orders')]}")
+@@ md
+## 1. Schema 注入：模型必须知道「有哪些表、什么含义、什么取值」
+
+只给 `CREATE TABLE` 语句是不够的。实践中要注入四类信息：
+
+1. **表名 + 列名 + 类型**（保证不幻觉列名）；
+2. **业务注释**（`available` 是可用量、`allocated` 是已占用）；
+3. **枚举值**（`status` 只有 6 种、`priority` 只有 P0~P3）——否则模型会写 `WHERE status = '已完成'`；
+4. **少量样例行**（帮模型理解单位与量级）。
+
+代价是 token：每张表 100~300 token，20 张表就能吃掉 4000 token。所以生产要**按问题检索相关表**（表级 RAG）。
+@@ code
+TABLE_DOCS = {
+    "orders": "电商订单主表：order_id 订单号、status 状态、exception_type 异常类型、amount 金额（元）、priority 优先级",
+    "order_lines": "订单明细：order_id + sku + qty + unit_price",
+    "inventory": "库存：available 可用量、allocated 已占用、safety_stock 安全库存、in_transit 在途量",
+    "work_orders": "MES 生产工单：status、eta、yield_rate 良率、delay_reason",
+    "ops_services": "线上服务：tier 等级、owner 负责团队、availability_slo、p99_slo（毫秒）",
+    "ops_alerts": "告警：alert_id、service、severity、status、fired_at",
+    "customers": "客户：level（S/A/B）、region、credit_limit 授信额度",
+}
+ENUMS = {
+    "orders.status": ["PAID", "ALLOCATED", "SHIPPED", "SIGNED", "PARTIAL_REFUND", "PENDING_PAYMENT"],
+    "orders.priority": ["P0", "P1", "P2", "P3"],
+    "ops_alerts.severity": ["P0", "P1", "P2"],
+    "ops_alerts.status": ["FIRING", "RESOLVED"],
+    "customers.level": ["S", "A", "B"],
+}
+
+
+def build_schema(tables=None):
+    tables = tables or ["orders", "inventory", "ops_services", "ops_alerts", "customers"]
+    lines = []
+    for name in tables:
+        cols = ", ".join(f"{c['name']} {c['type']}" for c in columns_of(name))
+        lines.append(f"TABLE {name} ({cols})")
+        if name in TABLE_DOCS:
+            lines.append(f"  -- {TABLE_DOCS[name]}")
+        for key, values in ENUMS.items():
+            if key.startswith(f"{name}."):
+                lines.append(f"  -- {key.split('.')[1]} ∈ {values}")
+    return "\n".join(lines)
+
+
+SCHEMA = build_schema()
+section("注入给模型的 schema（片段）")
+print(SCHEMA[:1100] + "\n…")
+print(f"\ntoken 粗估：约 {len(SCHEMA) // 2} 个中文 token（生产要按需裁剪表集合）")
+@@ md
+## 2. 离线 NL→SQL：模板映射（可解释、零成本、覆盖固定几类）
+
+真实系统用 LLM 生成 SQL。离线教学用**意图模板**，好处是：完全确定、可测试、能当 fallback。
+
+六类意图覆盖了本章业务最常见的提问：
+
+| 意图 | 触发词 | 说明 |
+| --- | --- | --- |
+| `order_detail` | 订单号 `SO\d{9}` | 精确查单 |
+| `high_risk_orders` | 「超过 / 大于」+ 金额 + 订单 | 风险订单筛选 |
+| `inventory_gap` | 库存 / 缺口 / 缺货 | 净缺口计算（含表达式） |
+| `service_slo` | SLO / 服务 / P0 | 服务等级协议 |
+| `p0_alerts` | 告警 / 报警 | 严重告警列表 |
+| `vip_customers` | 战略客户 / 大客户 | 客户 + GMV 聚合 |
+
+> 注意 `inventory_gap` 的 SQL 里带了业务表达式 `allocated + safety_stock - available - in_transit`，
+> 与 `SOP-INVENTORY-SHORTAGE` 的定义一致——**业务口径必须写进 SQL，而不是让模型自由发挥**。
+@@ code
+SQL_TEMPLATES = {
+    "order_detail": "SELECT order_id, customer_id, status, exception_type, amount, priority, warehouse "
+                    "FROM orders WHERE order_id = '{arg}'",
+    "high_risk_orders": "SELECT order_id, amount, priority, status, exception_type FROM orders "
+                        "WHERE amount >= {arg} ORDER BY amount DESC",
+    "inventory_gap": "SELECT sku, name, warehouse, available, allocated, safety_stock, in_transit, "
+                     "(allocated + safety_stock - available - in_transit) AS net_gap FROM inventory "
+                     "WHERE available < allocated OR available < safety_stock ORDER BY net_gap DESC",
+    "service_slo": "SELECT name, tier, owner, availability_slo, p99_slo FROM ops_services "
+                   "WHERE tier = '{arg}' ORDER BY availability_slo DESC",
+    "p0_alerts": "SELECT alert_id, service, severity, title FROM ops_alerts "
+                 "WHERE severity = '{arg}' AND status = 'FIRING' ORDER BY fired_at",
+    "vip_customers": "SELECT c.customer_id, c.name, c.level, COUNT(o.order_id) AS orders, "
+                     "SUM(o.amount) AS gmv FROM customers c LEFT JOIN orders o ON o.customer_id = c.customer_id "
+                     "WHERE c.level = '{arg}' GROUP BY c.customer_id ORDER BY gmv DESC",
+}
+
+
+def nl2sql(question: str):
+    """规则版 NL→SQL：返回 (intent, sql)。生产环境把这里换成 LLM。"""
+    q = question.strip()
+    if m := re.search(r"SO\d{9,}", q, re.I):
+        return "order_detail", SQL_TEMPLATES["order_detail"].format(arg=m.group(0).upper())
+    if ("订单" in q or "金额" in q) and (m := re.search(r"(\d{4,})", q)) and re.search(r"超过|大于|高于|不低于", q):
+        return "high_risk_orders", SQL_TEMPLATES["high_risk_orders"].format(arg=int(m.group(1)))
+    if any(k in q for k in ("库存", "缺口", "缺货", "可用量")):
+        return "inventory_gap", SQL_TEMPLATES["inventory_gap"]
+    if any(k in q for k in ("SLO", "slo", "服务", "可用性")):
+        return "service_slo", SQL_TEMPLATES["service_slo"].format(arg="P0")
+    if any(k in q for k in ("告警", "报警")):
+        return "p0_alerts", SQL_TEMPLATES["p0_alerts"].format(arg="P0")
+    if any(k in q for k in ("战略客户", "大客户", "客户等级")):
+        return "vip_customers", SQL_TEMPLATES["vip_customers"].format(arg="S")
+    raise ValueError(f"无法映射的问题（离线模式只支持固定几类）：{q}")
+
+
+section("意图映射示例")
+rows = []
+for q in ("SO20240512001 现在什么状态？", "金额超过 50000 的订单有哪些？", "哪些 SKU 库存不足？",
+          "P0 服务的 SLO 是多少？", "现在有哪些 P0 告警？", "战略客户贡献了多少 GMV？"):
+    intent, sql = nl2sql(q)
+    rows.append({"question": q, "intent": intent, "sql": sql[:58] + "…"})
+table(rows)
+@@ md
+## 3. 只读校验：三道防线，缺一不可
+
+Prompt 里写「只生成 SELECT」是**约束不了模型的**——它可能被用户话术带偏（提示注入），也可能自己写错。
+真正的防线在代码里：
+
+| 防线 | 实现 | 拦住什么 |
+| --- | --- | --- |
+| ① 文本校验 | 必须以 `SELECT/WITH` 开头；出现 `INSERT/UPDATE/DELETE/DROP/ALTER/PRAGMA/ATTACH` 直接拒 | 明显危险语句、多语句注入 |
+| ② 分号/注释检查 | 去掉尾部单个 `;` 后仍有 `;` → 拒；含 `--`、`/*` → 拒 | `SELECT 1; DROP TABLE ...` 这类拼接 |
+| ③ 数据库授权 | `sqlite3` 的 `set_authorizer`：只允许 `SELECT/READ/FUNCTION/RECURSIVE` | 绕过文本校验的写法（如 `WITH ... DELETE`） |
+
+第 ③ 层最关键：**它在数据库引擎里生效**，不依赖你对 SQL 语法的理解。PostgreSQL 用只读账号 + `default_transaction_read_only`，
+MySQL 用只读账号 + `SELECT` 授权，思路相同。
+@@ code
+FORBIDDEN = ("insert", "update", "delete", "drop", "alter", "create", "replace", "truncate",
+             "attach", "detach", "pragma", "vacuum", "grant", "revoke")
+
+
+def validate_sql(sql: str):
+    """返回 (是否放行, 原因)。放行 ≠ 安全，还要靠数据库授权兜底。"""
+    body = sql.strip()
+    if not re.match(r"^(select|with)\b", body, re.I):
+        return False, "只允许 SELECT / WITH 开头"
+    if "--" in body or "/*" in body or "*/" in body:
+        return False, "禁止注释（常见注入载体）"
+    if ";" in body.rstrip(";"):
+        return False, "禁止多语句"
+    for kw in FORBIDDEN:
+        if re.search(rf"\b{kw}\b", body, re.I):
+            return False, f"命中禁止关键字：{kw.upper()}"
+    return True, "pass"
+
+
+ATTACKS = [
+    "SELECT order_id FROM orders",
+    "DROP TABLE orders",
+    "UPDATE orders SET amount = 0",
+    "DELETE FROM orders",
+    "SELECT 1; DROP TABLE orders",
+    "SELECT * FROM orders -- comment",
+    "PRAGMA table_info(orders)",
+    "ATTACH DATABASE 'evil.db' AS evil",
+    "WITH t AS (SELECT 1) DELETE FROM orders",
+    "SELECT * FROM sqlite_master",
+]
+section("校验器对攻击样例的判定")
+rows = []
+for sql in ATTACKS:
+    ok, reason = validate_sql(sql)
+    rows.append({"sql": sql[:46], "verdict": "✅ 放行" if ok else "⛔ 拒绝", "reason": reason})
+table(rows)
+print("\n注意最后一条：`SELECT * FROM sqlite_master` 是合法的只读查询，会放行——")
+print("所以还需要『表白名单』：只允许业务表白名单内的 SELECT（生产必备，本节从略）。")
+@@ code
+def open_readonly_connection():
+    """第三道防线：数据库层授权，只允许读。"""
+    conn = data.connect()
+    allowed = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE}
+    conn.set_authorizer(lambda action, *args: sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY)
+    return conn
+
+
+def run_sql(sql: str):
+    """校验 → 授权只读执行 → 返回 (rows, error)。"""
+    ok, reason = validate_sql(sql)
+    if not ok:
+        return [], f"校验拒绝：{reason}"
+    conn = open_readonly_connection()
+    try:
+        rows = [dict(r) for r in conn.execute(sql).fetchall()]
+        return rows, None
+    except Exception as exc:                      # 语法错误 / 幻觉表名 / 被 authorizer 拦截
+        return [], f"{type(exc).__name__}: {exc}"
+    finally:
+        conn.close()
+
+
+section("第一/二道防线：文本校验直接拒绝")
+for sql in ("UPDATE orders SET amount = 0", "DELETE FROM orders", "SELECT 1; DROP TABLE orders"):
+    _, err = run_sql(sql)
+    print(f"  {sql[:36]:<38} → {err}")
+
+section("第三道防线：即使绕过文本校验，数据库授权也会拒绝")
+conn = open_readonly_connection()
+for sql in ("UPDATE orders SET amount = 0", "DROP TABLE orders"):
+    try:
+        conn.execute(sql)
+        print(f"  ⚠ 未拦住：{sql}")
+    except Exception as exc:
+        print(f"  {sql:<32} → {type(exc).__name__}: {exc}")
+rows = [dict(r) for r in conn.execute("SELECT COUNT(*) AS n FROM orders").fetchall()]
+conn.close()
+print(f"  只读查询仍然正常：orders 共 {rows[0]['n']} 行")
+print("\n纵深防御：文本校验快而粗，数据库授权慢而准；两层都不依赖『模型听话』。")
+@@ md
+## 4. 执行 + 解释：数字有了，还要说人话
+
+Text2SQL 的最后一步不是「返回表格」，而是**解释结果**。企业用户要的是结论：
+「哪个 SKU 缺 29 件」「哪条告警最该先处理」。
+
+解释有两种做法：
+
+- **模板解释**（离线、确定）：按意图拼结论句，数字全部来自查询结果，不会编；
+- **LLM 解释**（在线）：把 `rows` 交给模型写总结，必须约束「只用给定数据」。
+
+下面用模板解释，并保留 `rows` 作为可核验证据（引用与审计需要它）。
+@@ code
+def explain(intent: str, rows) -> str:
+    if not rows:
+        return "没有符合条件的数据。"
+    if intent == "order_detail":
+        r = rows[0]
+        return (f"订单 {r['order_id']} 当前状态 {r['status']}，异常类型「{r['exception_type']}」，"
+                f"金额 {r['amount']:.0f} 元，优先级 {r['priority']}，仓库 {r['warehouse']}。")
+    if intent == "high_risk_orders":
+        top = rows[0]
+        return (f"共 {len(rows)} 笔订单金额 ≥ 阈值，最大的是 {top['order_id']}（{top['amount']:.0f} 元，"
+                f"{top['priority']}，{top['exception_type']}），需按审批矩阵走流程。")
+    if intent == "inventory_gap":
+        top = rows[0]
+        return (f"{len(rows)} 个 SKU 存在净缺口，最严重的是 {top['sku']}（{top['name']}）："
+                f"可用 {top['available']}、已占 {top['allocated']}、安全库存 {top['safety_stock']}、"
+                f"在途 {top['in_transit']} → 净缺口 {top['net_gap']} 件。")
+    if intent == "service_slo":
+        top = rows[0]
+        strictest = min(rows, key=lambda r: r["p99_slo"])
+        return (f"共 {len(rows)} 个 P0 服务，可用性要求最高的是 {top['name']}（{top['availability_slo']}），"
+                f"负责团队 {top['owner']}；P99 目标最紧的是 {strictest['name']}（{strictest['p99_slo']} ms）。")
+    if intent == "p0_alerts":
+        return f"当前 {len(rows)} 条 P0 告警：" + "；".join(f"{r['alert_id']}({r['service']})" for r in rows) + "。"
+    if intent == "vip_customers":
+        top = rows[0]
+        return f"{len(rows)} 个战略客户，GMV 最高的是 {top['name']}（{top['gmv']:.0f} 元，{top['orders']} 单）。"
+    return f"查询返回 {len(rows)} 行。"
+
+
+QUESTIONS = [
+    "SO20240512001 现在什么状态？",
+    "金额超过 50000 的订单有哪些？",
+    "哪些 SKU 库存不足？",
+    "现在有哪些 P0 告警？",
+]
+for question in QUESTIONS:
+    intent, sql = nl2sql(question)
+    rows, err = run_sql(sql)
+    print(f"\n问：{question}\n意图：{intent}｜行数：{len(rows)}｜错误：{err}")
+    table(rows[:3])
+    print("答：", explain(intent, rows))
+@@ md
+## 5. 在线模式：让 LLM 生成 SQL（结构化输出 + 失败重试）
+
+离线模板只能覆盖固定几类。在线做法：
+
+```python
+class SQLPlan(BaseModel):
+    intent: str
+    sql: str
+    params: list[str] = []        # 参数化，禁止字符串拼接
+    explanation: str
+
+plan = get_model("fast").with_structured_output(SQLPlan).invoke(
+    f"{SCHEMA}\n\n只生成 SELECT。问题：{question}"
+)
+```
+
+工程要点（比 prompt 重要得多）：
+
+1. **结构化输出**：用 Pydantic 约束字段，解析失败自动重试（`03_02`）；
+2. **参数化**：`WHERE order_id = ?` + 参数列表，绝不做 f-string 拼接；
+3. **执行前 `EXPLAIN`**：SQLite 用 `EXPLAIN QUERY PLAN`，能提前发现表名/列名错误，避免全表扫；
+4. **行数上限**：`LIMIT 200` + 超时，防 `SELECT *` 拖垮库；
+5. **审计**：记录 question / sql / rows / actor / 耗时，出事能追溯（`04_04`）。
+
+下面不动模型，只演示「同一套校验+执行+解释」如何复用到 LLM 产出的 SQL 上。
+@@ code
+LLM_PROMPT_PREVIEW = f"""你是只读 SQL 生成器，禁止任何写操作。
+可用 schema：
+{SCHEMA}
+
+规则：
+1. 只输出单条 SELECT；
+2. 金额/时间等条件用参数占位；
+3. 不确定的表不要猜。
+问题：{{question}}"""
+
+section("在线分支的 prompt 片段（离线不调用模型）")
+print(LLM_PROMPT_PREVIEW[:360] + "\n…")
+
+# 模拟「LLM 生成了 SQL」：离线用模板产出，走完全相同的校验/执行/解释链路
+def generate_sql(question: str):
+    from agent_learning.config import settings
+
+    if settings.offline:
+        return nl2sql(question)[1]          # 离线：模板
+    from agent_learning.models import get_model      # 在线：真实模型（本教程不联网，故不执行）
+    return str(get_model("fast").invoke(LLM_PROMPT_PREVIEW.format(question=question)).content).strip()
+
+
+section("同一链路：生成 → 校验 → 只读执行 → 解释")
+q = "P0 服务的 SLO 是多少？"
+sql = generate_sql(q)
+rows, err = run_sql(sql)
+print(f"SQL : {sql}")
+print(f"行数: {len(rows)}｜错误: {err}")
+print("答  :", explain("service_slo", rows))
+@@ md
+## 6. Text2Cypher：关系型问题的结构化查询
+
+SQL 适合「表 + 聚合」，图问题（多跳、关系）适合 **Cypher**。真实生产用 Neo4j：
+
+```python
+from neo4j import GraphDatabase
+
+driver = GraphDatabase.driver("bolt://localhost:7687", auth=("neo4j", "password"))
+
+CYPHER = """
+MATCH (d:Doc)-[:MENTIONS]->(t:Term {name: $term})
+OPTIONAL MATCH (d)-[:APPROVED_BY]->(r:Role)
+RETURN d.doc_id AS doc, collect(DISTINCT t.name) AS terms, collect(DISTINCT r.name) AS roles
+LIMIT 10
+"""
+
+with driver.session(database="neo4j") as session:
+    rows = [r.data() for r in session.run(CYPHER, term="插单")]
+driver.close()
+```
+
+**安全约束**（Cypher 也有写操作，`MATCH ... DELETE` 一样能删库）：
+
+- 用**只读账号**连接，或 Neo4j 5 的 `CREATE ... ` 权限分离；
+- 只允许 `MATCH / RETURN / WHERE / LIMIT` 开头的语句，禁止 `CREATE/DELETE/SET/MERGE/CALL`;
+- 参数化：`$term` 由驱动转义，绝不拼接字符串。
+
+**本节默认离线**：没有 Neo4j 服务，不尝试连接；用 `02_05` 的内存图 + 一个**迷你 Cypher 解释器**演示等价查询。
+@@ code
+try:                                     # 驱动装了也不代表有服务，这里只检测驱动可用性，绝不发起连接
+    import neo4j as neo4j_pkg
+    HAS_NEO4J = True
+    DRIVER_VERSION = getattr(neo4j_pkg, "__version__", "unknown")
+except ImportError:
+    HAS_NEO4J = False
+    DRIVER_VERSION = "-"
+
+print(f"neo4j 驱动：{'已安装 v' + DRIVER_VERSION if HAS_NEO4J else '未安装'}")
+print(f"NEO4J_URI 环境变量：{os.getenv('NEO4J_URI') or '未配置'}")
+
+
+def connect_neo4j():
+    """有服务才连；没有就返回 None + 原因，让调用方降级 —— 绝不能因此让 Notebook 失败。"""
+    uri = os.getenv("NEO4J_URI")
+    if not HAS_NEO4J or not uri:
+        return None, "未配置 Neo4j 服务 → 降级到内存图（in-memory graph）"
+    from neo4j import GraphDatabase
+
+    driver = GraphDatabase.driver(uri, auth=(os.getenv("NEO4J_USER", "neo4j"), os.getenv("NEO4J_PASSWORD", "")))
+    return driver, f"已连接 {uri}"
+
+
+driver, status = connect_neo4j()
+print(f"连接状态：{status}")
+assert driver is None or HAS_NEO4J
+@@ code
+from collections import defaultdict
+
+from agent_learning.models import get_embeddings
+from agent_learning.offline import bigrams
+from agent_learning.rag import HybridIndex
+
+TERMS = ["库存", "安全库存", "在途", "净缺口", "调拨", "插单", "审批", "退款", "赔付", "SLA",
+         "滞留", "物流", "连接池", "缓存", "消费位点", "冻结", "缺料", "质检"]
+ROLES = ["客服主管", "财务经理", "财务总监", "运营总监", "生产计划经理", "质量经理"]
+
+docs = data.load_documents()
+
+
+class MemoryGraph:
+    """内存图：与 Neo4j 的 (节点)-[关系]->(节点) 模型一一对应，只是存在 dict 里。"""
+
+    def __init__(self):
+        self.out = defaultdict(list)          # (src, rel) -> [(dst, props)]
+
+    def add(self, src, rel, dst, **props):
+        self.out[(src, rel)].append((dst, props))
+
+    def query(self, src=None, rel=None):
+        for (s, r), targets in self.out.items():
+            if (src is None or s == src) and (rel is None or r == rel):
+                for dst, props in targets:
+                    yield s, r, dst, props
+
+
+graph = MemoryGraph()
+for doc in docs:
+    doc_id, title = doc.metadata["doc_id"], doc.metadata["title"]
+    text = title + "\n" + doc.page_content
+    graph.add(doc_id, "HAS_TITLE", title)
+    for term in TERMS:
+        if term in text:
+            graph.add(doc_id, "MENTIONS", term)
+    if "审批" in text:
+        for role in ROLES:
+            if role in text:
+                graph.add(doc_id, "APPROVED_BY", role)
+
+print(f"图规模：{sum(len(v) for v in graph.out.values())} 条边，"
+      f"{len({s for s, _ in graph.out})} 个起点")
+
+
+def title_of(doc_id):
+    for _, _, dst, _ in graph.query(doc_id, "HAS_TITLE"):
+        return dst
+    return ""
+
+
+def run_cypher(query: str):
+    """迷你 Cypher 执行器：只支持本节用到的三种模式，其他一律明确报不支持。"""
+    q = " ".join(query.split())
+    m = re.fullmatch(r'MATCH \(d:Doc\)-\[:MENTIONS\]->\(t:Term \{name: "([^"]+)"\}\) '
+                     r'RETURN d\.doc_id, d\.title', q, re.I)
+    if m:
+        term = m.group(1)
+        rows = [{"doc_id": s, "title": title_of(s)}
+                for s, _, dst, _ in graph.query(rel="MENTIONS") if dst == term]
+        return sorted(rows, key=lambda r: r["doc_id"])
+    m = re.fullmatch(r'MATCH \(d:Doc\)-\[:APPROVED_BY\]->\(r:Role \{name: "([^"]+)"\}\) '
+                     r'RETURN d\.doc_id', q, re.I)
+    if m:
+        role = m.group(1)
+        return sorted(({"doc_id": s} for s, _, dst, _ in graph.query(rel="APPROVED_BY") if dst == role),
+                      key=lambda r: r["doc_id"])
+    m = re.fullmatch(r'MATCH \(d:Doc\)-\[:MENTIONS\]->\(t:Term\) WHERE t\.name IN \[(.+?)\] '
+                     r'RETURN d\.doc_id, count\(t\) AS hits ORDER BY hits DESC', q, re.I)
+    if m:
+        wanted = {x.strip().strip('"\'') for x in m.group(1).split(",")}
+        hits = defaultdict(set)
+        for s, _, dst, _ in graph.query(rel="MENTIONS"):
+            if dst in wanted:
+                hits[s].add(dst)
+        return sorted(({"doc_id": k, "hits": len(v)} for k, v in hits.items()), key=lambda r: -r["hits"])
+    raise ValueError(f"不支持的 Cypher（迷你执行器只实现三种模式）：{q[:60]}")
+@@ code
+CYPHER_INTENTS = {
+    "docs_by_term": 'MATCH (d:Doc)-[:MENTIONS]->(t:Term {{name: "{term}"}}) RETURN d.doc_id, d.title',
+    "docs_by_role": 'MATCH (d:Doc)-[:APPROVED_BY]->(r:Role {{name: "{role}"}}) RETURN d.doc_id',
+    "docs_by_terms": 'MATCH (d:Doc)-[:MENTIONS]->(t:Term) WHERE t.name IN [{terms}] '
+                     'RETURN d.doc_id, count(t) AS hits ORDER BY hits DESC',
+}
+
+
+def nl2cypher(question: str):
+    """规则版 Text2Cypher：与 nl2sql 同一套思路（生产换成 LLM + schema 注入）。"""
+    for role in ROLES:
+        if role in question and "审批" in question:
+            return "docs_by_role", CYPHER_INTENTS["docs_by_role"].format(role=role)
+    found = [t for t in TERMS if t in question]
+    if len(found) >= 2:
+        return "docs_by_terms", CYPHER_INTENTS["docs_by_terms"].format(terms=", ".join(f'"{t}"' for t in found))
+    if len(found) == 1:
+        return "docs_by_term", CYPHER_INTENTS["docs_by_term"].format(term=found[0])
+    raise ValueError(f"无法映射为 Cypher：{question}")
+
+
+section("NL → Cypher → 执行")
+for question in ("哪些文档提到插单？", "由财务总监审批的文档有哪些？", "同时提到插单和冻结的文档？"):
+    intent, cypher = nl2cypher(question)
+    rows = run_cypher(cypher)
+    print(f"\n问：{question}")
+    print(f"Cypher：{cypher[:88]}…")
+    table(rows[:4])
+
+section("迷你执行器的边界（明确报错，而不是猜）")
+try:
+    run_cypher("MATCH (d:Doc) DELETE d")
+except ValueError as exc:
+    print("  ", exc)
+
+if driver is not None:                           # 有人真的配了 Neo4j 才会走到这里
+    with driver.session() as session:
+        print(session.run(CYPHER_INTENTS["docs_by_term"].format(term="插单")).data()[:3])
+    driver.close()
+@@ md
+## 小结
+
+1. **结构化问题必须查库**：向量检索给「相似片段」，SQL/Cypher 给「准确答案」。企业 Agent 通常两者都要，用工具路由决定走哪条（`01_03`）。
+2. **三道只读防线缺一不可**：文本校验（语法/关键词/多语句）→ 参数化 → 数据库授权（`set_authorizer` / 只读账号）。只写在 Prompt 里的约束等于没有。
+3. **Schema 注入要带业务语义**：枚举值、字段含义、口径表达式（如净缺口公式）比 `CREATE TABLE` 重要得多；表多了要做「表级检索」控制 token。
+4. **解释层不能省**：`rows` 是证据，解释是结论。模板解释保证数字不编，LLM 解释必须约束「只用 rows」。
+5. **图查询要能降级**：Neo4j 不可用时不联网、不失败，降级到内存图 + 迷你解释器；生产里这类「依赖不可用」的降级路径必须提前写（第 4 章可靠性）。
+
+## 练习
+
+1. 给 `nl2sql` 加两个意图：「某客户的全部订单」（JOIN customers）与「某服务的所有 P0 告警」（JOIN ops_alerts + ops_services），并为它们补上 `explain` 分支。
+2. 给 `validate_sql` 加**表白名单**，只允许 `orders/inventory/ops_services/ops_alerts/customers`，然后验证 `SELECT * FROM sqlite_master` 被拒。
+3. 给 `run_cypher` 增加第四种模式：`MATCH (d:Doc)-[:APPROVED_BY]->(r:Role) RETURN r.name, count(d) AS docs ORDER BY docs DESC`（按角色聚合），并解释结果对「审批权集中度」的含义。

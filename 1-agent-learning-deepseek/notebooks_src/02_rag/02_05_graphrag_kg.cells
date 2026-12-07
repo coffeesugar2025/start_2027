@@ -1,0 +1,395 @@
+@@ md
+# 02_05 GraphRAG：实体关系抽取 → 知识图谱 → 2-hop 检索
+
+> **GraphRAG = 把文档里的「实体 + 关系」抽出来建图，再用图去检索/推理。**
+> 它解决的是向量检索的天然短板：**关系、多跳、全局性问题**。
+
+三种典型用法：
+
+| 用法 | 例子 | 向量检索为什么不行 |
+| --- | --- | --- |
+| 多跳（multi-hop） | 「退款 6 万，谁审批？审批前要冻结库存吗？」 | 答案分散在 2~3 篇文档，top-k 只能覆盖局部 |
+| 关系查询 | 「哪些文档同时提到『插单』和『冻结』？」 | 向量是相似度，不是集合运算 |
+| 全局摘要 | 「这批 SOP 里有哪些审批角色？」 | top-k 永远只能返回片段，看不到全貌 |
+
+本节全部离线、不联网：**规则抽取 + 内存图**。
+真实生产用 LLM 抽取（`with_structured_output`）+ Neo4j/AGE 存储，接口思想完全相同。
+
+> ⚠️ 先给结论，避免「为了炫技而上 GraphRAG」：在这套 11 篇文档的小语料上，
+> 图检索的**单跳召回明显弱于向量检索**（下面有真实对比表）。它的价值在多跳与关系查询。
+@@ code
+from collections import Counter, defaultdict
+import math
+
+from agent_learning import data
+from agent_learning.models import get_embeddings
+from agent_learning.nb import banner, section, table
+from agent_learning.offline import bigrams
+from agent_learning.rag import HybridIndex, mrr, ndcg_at_k, recall_at_k
+
+banner("02_05 GraphRAG 与知识图谱", "规则抽取 → 内存图 → 2-hop 扩展 → 与向量检索对比")
+
+try:                                            # 优先用 networkx（本环境未安装，走本地实现）
+    import networkx as nx
+
+    HAS_NX = True
+except ImportError:                             # pragma: no cover - 环境相关
+    nx = None
+    HAS_NX = False
+
+print(f"networkx: {'可用' if HAS_NX else '未安装 → 使用内置 dict 图结构（add_edge/neighbors 接口等价）'}")
+
+docs = data.load_documents()
+embeddings = get_embeddings()
+index = HybridIndex(docs=docs, embeddings=embeddings, chunk_size=500, chunk_overlap=80, strategy="recursive")
+print(f"语料：{len(docs)} 篇文档 / {len(index.chunks)} 个 chunk")
+@@ md
+## 1. 实体与关系抽取：先用规则把「骨架」跑通
+
+LLM 抽取质量更高，但成本与不确定性也更高。工程上常见做法是**规则先上线，LLM 做增量**。
+
+本节的抽取规则（零依赖、可解释）：
+
+| 类型 | 规则 | 例子 |
+| --- | --- | --- |
+| `Term`（术语/指标/动作） | 领域词典在正文中命中 | 库存、净缺口、插单、连接池、OOMKilled |
+| `Role`（角色） | 词典中的角色名 | 财务总监、运营总监、生产计划经理 |
+| `Doc` | 每篇文档一个节点 | `SOP-REFUND-QUALITY` |
+| `MENTIONS` | Doc → Term（带出现次数） | 退款规范 → 退款 |
+| `APPROVED_BY` | 正文同时出现「审批」与角色 → Doc → Role | 订单总则 → 财务总监 |
+| `CO_OCCURS` | 同一文档内两术语共现（带次数） | 插单 ↔ 审批 |
+
+> 这是「本体（ontology）驱动」的抽取：先定义业务关心什么，再写规则。
+> 比「让 LLM 自由发挥」可控得多，也是企业知识图谱的常规起点。
+@@ code
+TERMS = [
+    "库存", "安全库存", "在途", "净缺口", "调拨", "插单", "审批", "退款", "赔付", "SLA",
+    "滞留", "物流", "连接池", "慢查询", "缓存", "淘汰", "消费位点", "消息堆积", "OOMKilled",
+    "Pod", "证书", "轮换", "质检", "良率", "缺料", "冻结", "供应商",
+]
+ROLES = ["客服主管", "财务经理", "财务总监", "运营总监", "生产计划经理", "质量经理"]
+
+
+class MiniGraph:
+    """最小可用无向图：邻接表 + 节点类型。networkx 的 add_edge/neighbors 等价物。"""
+
+    def __init__(self):
+        self.adj = defaultdict(dict)      # node -> {neighbor: {"rel": str, "w": int}}
+        self.kind = {}                    # node -> "Doc" / "Term" / "Role"
+
+    def add_node(self, node, kind):
+        self.adj.setdefault(node, {})
+        self.kind[node] = kind
+
+    def add_edge(self, a, b, rel, weight=1):
+        self.adj[a][b] = {"rel": rel, "w": self.adj[a].get(b, {}).get("w", 0) + weight}
+        self.adj[b][a] = {"rel": rel, "w": self.adj[b].get(a, {}).get("w", 0) + weight}
+
+    def neighbors(self, node):
+        return self.adj.get(node, {})
+
+    def nodes(self, kind=None):
+        return [n for n in self.adj if kind is None or self.kind.get(n) == kind]
+
+    def degree(self, node):
+        return len(self.adj.get(node, {}))
+
+    def stats(self):
+        edges = sum(len(v) for v in self.adj.values()) // 2
+        return {"nodes": len(self.adj), "edges": edges}
+
+
+def extract(doc):
+    """规则抽取：返回 (terms, roles, triples)。"""
+    doc_id = doc.metadata["doc_id"]
+    text = doc.metadata["title"] + "\n" + doc.page_content
+    terms = [t for t in TERMS if t in text]
+    roles = [r for r in ROLES if r in text]
+    triples = [(doc_id, "MENTIONS", t) for t in terms]
+    if "审批" in text:
+        triples += [(doc_id, "APPROVED_BY", r) for r in roles]
+    for i, a in enumerate(terms):
+        for b in terms[i + 1:]:
+            triples.append((a, "CO_OCCURS", b))
+    return terms, roles, triples
+
+
+graph = MiniGraph()
+for doc in docs:
+    doc_id = doc.metadata["doc_id"]
+    terms, roles, triples = extract(doc)
+    graph.add_node(doc_id, "Doc")
+    for a, rel, b in triples:
+        if rel == "MENTIONS":                  # Doc → Term
+            graph.add_node(b, "Term")
+            graph.add_edge(doc_id, b, rel)
+        elif rel == "APPROVED_BY":             # Doc → Role
+            graph.add_node(b, "Role")
+            graph.add_edge(doc_id, b, rel)
+        else:                                  # Term ↔ Term（同文档共现）
+            graph.add_node(a, "Term")
+            graph.add_node(b, "Term")
+            graph.add_edge(a, b, rel)
+
+section("抽取结果")
+table(
+    [
+        {
+            "doc_id": doc.metadata["doc_id"],
+            "terms": len([t for t in TERMS if t in doc.page_content + doc.metadata["title"]]),
+            "roles": ",".join(r for r in ROLES if r in doc.page_content) or "-",
+        }
+        for doc in docs
+    ]
+)
+print(f"\n图规模：{graph.stats()}")
+@@ code
+section("度数最高的节点（谁是知识枢纽）")
+deg = sorted(((graph.degree(n), n, graph.kind[n]) for n in graph.adj), reverse=True)[:8]
+for d, node, kind in deg:
+    print(f"  {kind:<5} {node:<26} degree={d}")
+
+section("关系样例（Doc → Term / APPROVED_BY）")
+rows = []
+for node in graph.nodes("Doc"):
+    for nbr, meta in list(graph.neighbors(node).items())[:2]:
+        rows.append({"from": node, "rel": meta["rel"], "to": nbr, "weight": meta["w"]})
+table(rows[:8])
+@@ md
+## 2. 2-hop 邻居扩展检索
+
+思路（也是 GraphRAG 的经典做法）：
+
+```
+query → 实体链接（link） → 命中种子实体 → 1-hop 邻居（直接相关的文档）
+                                    → 2-hop 邻居（关联文档：共享术语/共享角色）
+      → 按「路径衰减 + IDF 权重 / 文档度数」打分 → top-k 文档
+```
+
+两个关键设计：
+
+- **IDF 加权**：`安全库存`、`OOMKilled` 这种稀有词比 `审批` 更有区分度（`审批` 出现在 8 篇文档里，几乎没用）；
+- **度数惩罚**：`SOP-ORDER-EXCEPTION` 覆盖 16 个术语，会被所有查询命中，必须按“泛化程度”打折。
+
+> 这就是图检索的核心工程难题：**没有度数惩罚，图检索会永远返回最“啰嗦”的那几篇**。
+@@ code
+N_DOCS = len(docs)
+doc_terms = {d.metadata["doc_id"]: extract(d)[0] for d in docs}
+term_docs = defaultdict(set)
+for doc_id, terms in doc_terms.items():
+    for t in terms:
+        term_docs[t].add(doc_id)
+idf = {t: math.log(1 + N_DOCS / len(v)) for t, v in term_docs.items()}
+doc_degree = {doc_id: len(ts) for doc_id, ts in doc_terms.items()}
+
+
+def link_entities(query, top=3):
+    """实体链接：query 与术语节点的词面重合度 × IDF。"""
+    qf = set(bigrams(query))
+    scored = []
+    for term in term_docs:
+        tf = set(bigrams(term))
+        overlap = len(qf & tf) / len(tf)
+        if term in query or overlap > 0.2:
+            scored.append((overlap * idf[term], term))
+    return [t for _, t in sorted(scored, reverse=True)[:top]]
+
+
+def graph_search(query, k=3, hops=2):
+    """2-hop 扩展 + IDF 加权 + 度数惩罚，返回 [(doc_id, score, seed)]。"""
+    seeds = link_entities(query)
+    scores = Counter()
+    for term in seeds:
+        for doc_id in term_docs[term]:
+            scores[doc_id] += idf[term] / (1 + 0.35 * doc_degree[doc_id])
+        if hops >= 2:
+            for nbr, meta in graph.neighbors(term).items():
+                if graph.kind.get(nbr) != "Term" or meta["w"] < 2:   # 只走强共现边
+                    continue
+                for doc_id in term_docs.get(nbr, ()):
+                    scores[doc_id] += 0.5 * idf[nbr] / (1 + 0.35 * doc_degree[doc_id]) * min(meta["w"], 3) / 3
+    return [(doc_id, round(score, 3), seeds) for doc_id, score in scores.most_common(k)]
+
+
+Q = "插单生产需要满足什么条件？"
+section(f"图检索：{Q}")
+for doc_id, score, seeds in graph_search(Q, k=3):
+    print(f"  {doc_id:<24} score={score}  seeds={seeds}")
+
+section("证据链（为什么返回这篇：实体 → 文档 → 关联实体 → 文档）")
+seed = "插单"
+print(f"  【种子】{seed}")
+for doc_id in sorted(term_docs[seed]):
+    print(f"    ├─ 提及 → {doc_id}")
+    for nbr, meta in list(graph.neighbors(seed).items())[:2]:
+        if graph.kind.get(nbr) == "Term" and meta["w"] >= 2:
+            related = sorted(term_docs[nbr] - {doc_id})[:1]
+            print(f"    │    └─ 共现『{nbr}』(w={meta['w']}) → {related}")
+@@ md
+## 3. 图检索 vs 向量检索：同一批问题的真实对比
+
+同一评测集（`rag_qa` 12 题）、同一个 k=3，三种检索方式：
+
+- `vector`：向量相似度（`HybridIndex.search(mode="vector")`）；
+- `graph`：2-hop 扩展（上面实现）；
+- `rrf`：把两路排名做 RRF 融合（`1/(60+rank)` 相加）。
+
+**预期（也是本节最重要的结论）**：单跳问答上向量更强，图检索弱，融合也救不回来——
+因为它俩的回答的是不同问题。不要用一个指标否掉一个工具，也不要为了让表好看而调参。
+@@ code
+qa = data.golden("rag_qa")
+
+
+def rrf_fusion(vec_ids, graph_ids, k, rrf_k=60):
+    scores = Counter()
+    for ranking in (vec_ids, graph_ids):
+        for rank, doc_id in enumerate(ranking):
+            scores[doc_id] += 1.0 / (rrf_k + rank + 1)
+    return [doc_id for doc_id, _ in scores.most_common(k)]
+
+
+rows, details = [], []
+for name in ("vector", "graph", "rrf"):
+    metrics = Counter()
+    for item in qa:
+        vec_ids = [d.metadata["doc_id"] for d in index.search(item["question"], k=3, mode="vector")]
+        graph_ids = [doc_id for doc_id, _, _ in graph_search(item["question"], k=3)]
+        got = {"vector": vec_ids, "graph": graph_ids, "rrf": rrf_fusion(vec_ids, graph_ids, 3)}[name]
+        metrics["recall"] += recall_at_k(got, item["gold_doc_ids"], 3)
+        metrics["mrr"] += mrr(got, item["gold_doc_ids"])
+        metrics["ndcg"] += ndcg_at_k(got, item["gold_doc_ids"], 3)
+        if name == "graph":
+            details.append({"qid": item["qid"], "gold": ",".join(item["gold_doc_ids"]), "graph_top1": got[0] if got else "-"})
+    rows.append({"searcher": name, **{m: round(v / len(qa), 3) for m, v in metrics.items()}})
+
+section("检索质量对比 @k=3（12 题）")
+table(rows)
+
+section("图检索逐题 top1（看看它错在哪）")
+table(details[:6])
+print("\n图检索失效的典型形态：query 里没有领域术语（如『Pod OOMKilled 应该先看什么』只命中 Pod），")
+print("或术语过于常见（『审批』出现在 8 篇文档里）→ 实体链接就没连上正确答案。")
+@@ md
+## 4. 社区摘要：图检索真正不可替代的地方
+
+「这批 SOP 覆盖了哪些主题？涉及哪些审批角色？」——这类**全局性问题**，向量检索永远答不好：
+top-k 只能回来 4 个片段，看不到全貌。
+
+GraphRAG 的做法是 **社区（community）**：把图分成若干簇，为每簇生成摘要，回答全局问题时先读摘要。
+
+- 生产版（微软 GraphRAG）：Leiden 层次聚类 + LLM 生成每簇摘要；
+- 本节版：**文档级社区发现**（共享足够多「非泛化术语」的文档连边，取连通分量）+ 规则摘要。
+
+为什么用文档级而不是术语级？——术语集太密（`审批` 一篇就 bridge 了 8 篇文档），
+一聚类就全连成一坨。文档级更接近业务直觉：**一组讲同一件事的文档**。
+
+摘要的价值：① 全局问答 ② 给 LLM 提供「地图」 ③ **发现知识空白**（孤立文档 = 该主题只有一篇，覆盖不足）。
+@@ code
+term_df = Counter(t for terms in doc_terms.values() for t in terms)
+generic_terms = {t for t, c in term_df.items() if c >= 5}      # 泛化词：出现在 5 篇以上
+print(f"判定为泛化词（不参与社区连边）：{sorted(generic_terms)}")
+
+parent = {doc_id: doc_id for doc_id in doc_terms}
+
+
+def find(x):
+    while parent[x] != x:                                      # 并查集（union-find）
+        parent[x] = parent[parent[x]]
+        x = parent[x]
+    return x
+
+
+for a in doc_terms:
+    for b in doc_terms:
+        if a < b:
+            shared = (set(doc_terms[a]) & set(doc_terms[b])) - generic_terms
+            if len(shared) >= 2:                               # 共享 ≥2 个非泛化术语才连边
+                parent[find(a)] = find(b)
+
+communities = defaultdict(list)
+for doc_id in doc_terms:
+    communities[find(doc_id)].append(doc_id)
+
+section(f"文档社区：{len(communities)} 个簇")
+rows = []
+for root, members in sorted(communities.items(), key=lambda kv: -len(kv[1])):
+    members = sorted(members)
+    terms_in = Counter(t for d in members for t in doc_terms[d] if t not in generic_terms)
+    top_terms = ",".join(t for t, _ in terms_in.most_common(3))
+    rows.append(
+        {
+            "community": members[0] if len(members) > 1 else "孤立",
+            "docs": len(members),
+            "members": ",".join(m[:14] for m in members[:3]) + ("…" if len(members) > 3 else ""),
+            "shared_terms": top_terms,
+        }
+    )
+table(rows)
+
+multi = [m for m in communities.values() if len(m) > 1]
+print(f"\n多文档社区 {len(multi)} 个；孤立文档 {sum(1 for m in communities.values() if len(m) == 1)} 篇")
+print("关键发现：运维手册之间几乎不共享术语（每篇讲一个独立故障场景）→ 图上天然是孤立小簇。")
+print("这解释了为什么 2-hop 扩展在 ops 类问题上拿不到额外上下文 —— 没有邻居可扩。")
+@@ md
+## 5. 关系查询：向量检索做不到的集合运算
+
+「哪些文档**同时**提到『插单』和『冻结』？」——这是图上的**邻居交集**，一行代码：
+
+```python
+set(term_docs["插单"]) & set(term_docs["冻结"])
+```
+
+向量检索只能给出「看起来像」的 top-k，无法表达「必须同时满足 A 和 B」。这也是为什么
+Text2Cypher（`02_06`）在企业里越来越常见：**结构化约束交给图，模糊匹配交给向量**。
+
+**可选：用 LLM 做抽取**（在线模式）。离线用规则，在线把同一批文档交给模型：
+
+```python
+from pydantic import BaseModel
+class Triple(BaseModel):
+    head: str; relation: str; tail: str
+class Triples(BaseModel):
+    items: list[Triple]
+llm = get_model("fast").with_structured_output(Triples)
+triples = llm.invoke(f"从下面文档抽取实体关系，只输出 JSON：\n{doc.page_content[:3000]}")
+```
+
+对比：规则抽取 **零成本、可解释、召回受词典限制**；LLM 抽取 **能抽新词、成本高、结果不稳定**（要加校验与缓存）。
+@@ code
+def docs_mentioning_all(*terms):
+    sets = [set(term_docs.get(t, ())) for t in terms]
+    return sorted(set.intersection(*sets)) if sets else []
+
+section("关系查询：同时提到『插单』和『冻结』的文档")
+print("  ", docs_mentioning_all("插单", "冻结"))
+
+section("关系查询：提到『退款』且由『财务总监』审批的文档")
+print("  ", sorted(set(term_docs["退款"]) & set(graph.neighbors("财务总监"))))
+
+section("多跳问题（需要串起两篇文档）")
+Q_MULTI = "退款 6 万，谁审批？审批后还要冻结库存吗？"
+hits_multi = [doc_id for doc_id, _, _ in graph_search(Q_MULTI, k=3)]
+print(f"query: {Q_MULTI}")
+print(f"实体链接: {link_entities(Q_MULTI)}")
+print(f"图检索  : {hits_multi}")
+
+print("\n证据链（相邻文档靠哪些共享术语连起来）：")
+for left, right in zip(hits_multi, hits_multi[1:]):
+    shared = sorted(set(doc_terms[left]) & set(doc_terms[right]))
+    print(f"  {left} ──共享术语 {shared[:4]}── {right}")
+print("\n向量检索只能返回 top-k 片段，无法显式给出这种『通过哪个概念连起来』的路径；")
+print("这也是图检索在合规场景的价值：**可解释的多跳证据链**。")
+@@ md
+## 小结
+
+1. **GraphRAG 的价值是「关系」，不是「更高的召回」**：本例 12 题单跳问答，向量 recall@3 = 1.0，图检索只有 0.75，融合也没救回来。别用单跳指标评判图检索。
+2. **抽取要本体驱动**：先定义领域关心的术语/角色/关系，再写规则或提示词；LLM 自由抽取在企业里几乎不可维护（实体命名不一致、重复、漏抽）。
+3. **图检索的两个必备工程细节**：IDF 加权（稀有词更有区分度）+ 度数惩罚（否则永远返回最啰嗦的文档）。
+4. **社区摘要解决全局问题**：「这批文档讲什么」「有哪些审批角色」，向量 top-k 永远看不到全貌。
+5. **混合才是终局**：结构化约束（同时提到 A 和 B、多跳路径）走图；模糊语义匹配走向量；最后用 RRF 或 LLM 做仲裁。
+
+## 练习
+
+1. 把 `hops` 从 2 改成 3，观察图检索的召回与噪声如何变化，并解释为什么「跳数越多越像随机漫步」。
+2. 用 `get_model().with_structured_output()` 实现 LLM 三元组抽取，与规则抽取在同一批文档上对比实体数量与准确率（人工抽查 10 条即可）。
+3. 给图加一种新关系 `MITIGATES`（运维手册 → 告警类型，如 `RB-DB-POOL → ALERT-9002`），然后实现「给定告警号，反查应读哪份手册」的查询。

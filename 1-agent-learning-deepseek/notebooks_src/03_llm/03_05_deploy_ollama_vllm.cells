@@ -1,0 +1,498 @@
+@@ md
+# 03_05 部署：Ollama / vLLM / SGLang 与容器化
+
+> 前三节都在「用别人的模型」。这一节解决：**什么时候该自己部署，怎么部署，怎么验证它没坏。**
+
+三种部署形态，选错的代价是几万块 GPU 闲置或者合规事故：
+
+| 形态 | 代表 | 成本模型 | 适用 |
+| --- | --- | --- | --- |
+| **公有 API** | OpenAI / DeepSeek / Claude | 按 token 计费，0 固定成本 | 流量不稳定、要最强模型 |
+| **本地单机** | Ollama / llama.cpp | 一台机器，按并发受限 | 开发调试、数据不出域的低频场景 |
+| **自托管推理服务** | vLLM / SGLang | N 张 GPU × 24h，按吞吐摊 | 稳定高流量、私有化交付 |
+
+本节全部离线：启动命令、健康检查、压测、Dockerfile 都**生成并打印**，压测用排队模拟算数值，不真起 GPU 服务。
+
+@@ code
+import heapq
+import json
+import math
+import random
+
+import httpx
+
+from agent_learning.nb import banner, section
+from agent_learning.tokens import estimate_cost
+
+banner("03_05 部署与压测", "Ollama / vLLM / SGLang → 健康检查 → 压测 → 容量 → 容器化")
+print("本节不启动任何服务、不联网：命令与配置以文本形式产出，压测用排队模型计算")
+
+
+def _w(text) -> int:
+    import unicodedata
+
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in str(text))
+
+
+def grid(rows: list[dict], columns=None, limit: int = 12) -> None:
+    cols = list(columns or rows[0].keys())
+    width = {c: max(_w(c), max(_w(r.get(c, "")) for r in rows[:limit])) for c in cols}
+
+    def line(values) -> str:
+        return "  ".join(str(v) + " " * (width[c] - _w(v)) for c, v in zip(cols, values))
+
+    print(line(cols))
+    print("  ".join("-" * width[c] for c in cols))
+    for row in rows[:limit]:
+        print(line([row.get(c, "") for c in row]))
+
+
+@@ md
+## 1. 本地推理：Ollama 与 vLLM / SGLang
+
+### Ollama：一行命令跑起来（开发/低并发）
+
+```bash
+ollama pull qwen3:8b                       # 拉模型（首次，几个 GB）
+ollama run qwen3:8b                        # 交互式跑
+OLLAMA_HOST=0.0.0.0:11434 \
+OLLAMA_NUM_PARALLEL=4 \
+OLLAMA_KEEP_ALIVE=30m ollama serve         # 起服务，暴露 OpenAI 兼容端点
+```
+
+- **OpenAI 兼容端点**：`http://localhost:11434/v1/chat/completions`，key 随便填（如 `ollama`）；
+  所以 `init_chat_model(model="qwen3:8b", model_provider="ollama", base_url=...)` 或
+  `model_provider="openai"` + `base_url="http://localhost:11434/v1"` 都能接。
+- **必须知道的限制**：`OLLAMA_NUM_PARALLEL` 默认 1 —— 第二个并发请求会**排队**，不是报错。
+  压测时看到 p95 突然变 5 秒，八成是这个值没调。
+- **上下文**：默认 `num_ctx=2048`，超出部分**静默截断**（不报错！）。长 prompt 必须显式设 `num_ctx`。
+
+### vLLM / SGLang：面向吞吐的生产服务
+
+| 参数 | vLLM | SGLang | 作用 |
+| --- | --- | --- | --- |
+| 模型路径 | `--model` | `--model-path` | 本地目录或 HF repo id |
+| 张量并行 | `--tensor-parallel-size 2` | `--tp 2` | 2 卡切一个模型 |
+| 最大上下文 | `--max-model-len 32768` | `--context-length 32768` | 直接影响 KV cache 显存 |
+| 显存占用 | `--gpu-memory-utilization 0.90` | `--mem-fraction-static 0.85` | 留 10% 给 CUDA 上下文 |
+| 端口 | `--port 8000` | `--port 30000` | 都提供 OpenAI 兼容 API |
+| 并发批大小 | `--max-num-seqs 256` | `--max-running-requests 256` | 吞吐与 p95 的旋钮 |
+
+两者都暴露 `/v1/chat/completions`、`/v1/models`、`/health`，所以**客户端代码和用 OpenAI 完全一样**——
+这正是 03_01 强调「统一抽象层」的回报。
+
+### Xinference：一站式模型运行时（LLM + Embedding + Rerank + 多模态）
+
+Xinference（Xorbits Inference）定位介于 Ollama 和 vLLM 之间：**一个服务管所有类型的模型**，
+每个模型可以自选后端引擎（transformers / vLLM / SGLang / llama.cpp），自带 Web UI、模型市场和 `model_uid` 概念。
+
+```bash
+pip install "xinference[all]"          # 或 docker run -p 9997:9997 xprobe/xinference
+xinference-local --host 0.0.0.0 --port 9997        # 起服务（Web UI 与 API 同端口）
+
+# 按引擎拉起一个模型（在线/离线都能用；launch 会返回 model_uid）
+xinference launch --model-name qwen2.5-instruct --model-engine vllm \
+                  --size-in-billions 7 --gpu-idx 0
+xinference launch --model-name bge-m3 --model-type embedding
+```
+
+- **OpenAI 兼容端点**：`http://localhost:9997/v1`，除了 `/v1/chat/completions` 还有
+  `/v1/embeddings`、`/v1/rerank` —— RAG 场景不用再拼三套服务。
+- **特点**：多模型混跑、按模型选引擎、有 UI 给人看；`model_uid` 而不是模型名做路由，适合一个团队共享一套 GPU。
+- **代价**：多一层调度（比裸 vLLM 多一跳），极致吞吐场景仍建议直接用 vLLM / SGLang。
+
+### 本地推理引擎选型表
+
+| 引擎 | 定位 | 核心能力 | OpenAI 兼容 | 起步成本 | 最适合 |
+| --- | --- | --- | --- | --- | --- |
+| **Ollama** | 单机开发 / 低并发 | 自带 llama.cpp，一条命令 | ✅ `/v1` | 极低 | 开发调试、Demo、单机低频 |
+| **vLLM** | 生产推理服务 | PagedAttention + 连续批处理 | ✅ `/v1` | 中（要写启动参数） | **生产主力**、稳定高流量 |
+| **SGLang** | 高吞吐 + 复杂编排 | RadixAttention（前缀复用极强） | ✅ `/v1` | 中 | 超长 system prompt、多轮、前缀复用高 |
+| **Xinference** | 一站式模型运行时 | 可切 vLLM/SGLang/llama.cpp，多模型类型 | ✅ `/v1` + embeddings/rerank | 低 | RAG 全家桶、多模型混跑、要 UI 的团队 |
+
+判断标准三句话：**单机开发选 Ollama；RAG 多模型选 Xinference；极致吞吐选 vLLM / SGLang**（前缀复用高就选 SGLang）。
+
+@@ code
+section("1.1 生成启动命令（文本产出，不执行）")
+
+OLLAMA_CMDS = """\
+ollama pull qwen3:8b
+OLLAMA_HOST=0.0.0.0:11434 OLLAMA_NUM_PARALLEL=4 OLLAMA_KEEP_ALIVE=30m ollama serve"""
+
+VLLM_CMD = """\
+vllm serve Qwen/Qwen3-8B \\
+  --served-model-name qwen3-8b \\
+  --tensor-parallel-size 2 \\
+  --max-model-len 32768 \\
+  --gpu-memory-utilization 0.90 \\
+  --max-num-seqs 256 \\
+  --port 8000"""
+
+SGLANG_CMD = """\
+python -m sglang.launch_server \\
+  --model-path Qwen/Qwen3-8B \\
+  --tp 2 --context-length 32768 --mem-fraction-static 0.85 \\
+  --port 30000"""
+
+for title, cmd in [("Ollama", OLLAMA_CMDS), ("vLLM", VLLM_CMD), ("SGLang", SGLANG_CMD)]:
+    print(f"\n# {title}")
+    print(cmd)
+
+section("1.2 用 httpx 构造请求（不发送）：确认端点与请求体拼对了")
+req = httpx.Request(
+    "POST",
+    "http://127.0.0.1:8000/v1/chat/completions",
+    headers={"Authorization": "Bearer local-key", "Content-Type": "application/json"},
+    json={
+        "model": "qwen3-8b",
+        "messages": [{"role": "user", "content": "用一句话说明什么是库存调拨"}],
+        "temperature": 0,
+        "max_tokens": 128,
+        "stream": False,
+    },
+)
+print(f"  {req.method} {req.url}")
+print(f"  content-type : {req.headers['content-type']}")
+print(f"  body({len(req.content)}B) : {req.content.decode()[:150]}")
+
+section("1.3 Xinference：命令 + 端点 + 选型规则")
+XINFERENCE_CMDS = """\
+pip install "xinference[all]"
+xinference-local --host 0.0.0.0 --port 9997
+xinference launch --model-name qwen2.5-instruct --model-engine vllm --size-in-billions 7 --gpu-idx 0
+xinference launch --model-name bge-m3 --model-type embedding"""
+
+print(XINFERENCE_CMDS)
+
+# 同一个 base_url 同时提供 chat 与 embedding —— RAG 场景少维护两套服务
+emb_req = httpx.Request(
+    "POST",
+    "http://127.0.0.1:9997/v1/embeddings",
+    json={"model": "bge-m3", "input": ["库存不足", "仓库调拨"]},
+)
+print(f"\n  {emb_req.method} {emb_req.url}  body={emb_req.content.decode()[:90]}")
+
+
+def pick_engine(need: dict) -> tuple[str, str]:
+    """引擎选型规则：按「不可妥协的约束」先淘汰，再看成本。"""
+    if need.get("single_machine") and need.get("low_traffic"):
+        return "Ollama", "单机低频，一条命令起服务，运维成本最低"
+    if need.get("multi_model_types"):
+        return "Xinference", "同时要 chat + embedding + rerank，一套服务全包"
+    if need.get("prefix_reuse"):
+        return "SGLang", "超长 system prompt / 多轮，RadixAttention 前缀复用收益最大"
+    return "vLLM", "稳定高流量，连续批处理吞吐最好"
+
+
+needs = [
+    {"name": "本地 Demo 验证", "single_machine": True, "low_traffic": True},
+    {"name": "企业 RAG 平台", "multi_model_types": True},
+    {"name": "超长 SOP 问答", "prefix_reuse": True},
+    {"name": "订单异常 Agent 生产", "high_traffic": True},
+]
+rows = [{"场景": n["name"], "引擎": pick_engine(n)[0], "理由": pick_engine(n)[1]} for n in needs]
+grid(rows, columns=["场景", "引擎", "理由"])
+
+@@ md
+## 2. 健康检查：三种探针不是一回事
+
+上了 K8s 之后，探针写错会导致两种灾难：**永远起不来** 或 **流量打到还没加载完的 Pod**。
+
+| 探针 | 问的问题 | 失败动作 | 该查什么 |
+| --- | --- | --- | --- |
+| **startupProbe** | 进程起来了吗？ | 重启容器 | 端口是否监听（模型加载可能 3~10 分钟） |
+| **readinessProbe** | 现在能接流量吗？ | **摘流量**（不重启） | `/v1/models` 是否返回目标模型 |
+| **livenessProbe** | 还活着吗？ | 重启容器 | `/health` 轻量返回 |
+
+模型服务的特殊之处：**进程活着 ≠ 能推理**。权重加载中 `/health` 可能是 200，但 `/v1/chat/completions` 会 503。
+所以**就绪探针必须打业务端点**（或至少 `/v1/models`），不能只看 `/health`。
+
+`failureThreshold × periodSeconds` 要大于模型冷启动时间，否则 startupProbe 会把正常加载中的容器杀掉。
+
+@@ code
+class FakeEndpoint:
+    """模拟一个 HTTP 端点：给定状态码与延迟，返回探测结果。"""
+
+    def __init__(self, path: str, status: int = 200, latency_ms: int = 5) -> None:
+        self.path = path
+        self.status = status
+        self.latency_ms = latency_ms
+
+    def probe(self) -> dict:
+        return {
+            "endpoint": self.path,
+            "status": self.status,
+            "ok": 200 <= self.status < 300,
+            "latency_ms": self.latency_ms,
+        }
+
+
+def readiness(health: FakeEndpoint, models: FakeEndpoint, business: FakeEndpoint) -> tuple[bool, str]:
+    """就绪判定：三个都过才算就绪，且失败原因必须说出来。"""
+    results = [e.probe() for e in (health, models, business)]
+    for r in results:
+        if not r["ok"]:
+            return False, f'{r["endpoint"]} → {r["status"]}（{r["latency_ms"]}ms）'
+    return True, "全部通过"
+
+
+section("2.1 三种状态下的就绪判定")
+scenarios = {
+    "权重加载中": (FakeEndpoint("/health", 200), FakeEndpoint("/v1/models", 503), FakeEndpoint("/v1/chat/completions", 503)),
+    "加载完成": (FakeEndpoint("/health", 200), FakeEndpoint("/v1/models", 200), FakeEndpoint("/v1/chat/completions", 200, 420)),
+    "推理进程挂了": (FakeEndpoint("/health", 200), FakeEndpoint("/v1/models", 200), FakeEndpoint("/v1/chat/completions", 502)),
+}
+rows = []
+for name, (h, m, b) in scenarios.items():
+    ok, reason = readiness(h, m, b)
+    rows.append({"场景": name, "health": h.status, "models": m.status, "chat": b.status,
+                 "就绪": "是" if ok else "否", "结论": reason})
+grid(rows, columns=["场景", "health", "models", "chat", "就绪", "结论"])
+print("→ 「推理进程挂了」这一行说明：只看 /health 会把坏 Pod 判成健康")
+
+@@ md
+## 3. 压测：四个指标，一套模型
+
+压测只看 RPS 会误判。上线要同时看四个数：
+
+| 指标 | 含义 | 决定什么 |
+| --- | --- | --- |
+| **RPS / QPS** | 每秒完成请求数 | 容量规划 |
+| **TTFT** | 首 token 延迟 | 用户感知 |
+| **p95 / p99 延迟** | 长尾 | SLA、超时设置 |
+| **tokens/s** | 生成吞吐 | GPU 利用率、成本 |
+
+其中 **tokens/s 是最能反映 GPU 利用率的指标**：同一个模型，batch 越大 tokens/s 越高，但**单请求延迟也越高**。
+这就是推理服务的核心权衡 —— vLLM 的 `--max-num-seqs` 就是在调这个点。
+
+### 用排队模型估算（Little's Law 的工程用法）
+
+闭合环路下：`并发数 C = 吞吐 RPS × 单请求延迟 L`。反过来说，**吞吐受服务能力上限 K 约束**：
+
+```
+RPS = min(C / S, K)          S = 单请求服务时间，K = 服务端最大吞吐
+L   = C / RPS = max(S, C / K)
+```
+
+当 `C > K × S` 之后，**吞吐不再涨，延迟线性涨** —— 这就是「加并发不能救吞吐，只会把 p95 拉爆」的数学解释。
+
+@@ code
+def simulate(concurrency: int, capacity_rps: float, per_client: int = 100, seed: int = 7) -> dict:
+    """闭合环路排队模拟：单服务台 FIFO，服务时间服从指数分布。"""
+    rng = random.Random(seed)
+    heap = [(0.0, i) for i in range(concurrency)]  # (到达时间, 客户端编号)
+    heapq.heapify(heap)
+    server_free, latencies = 0.0, []
+    while heap:
+        arrive, client = heapq.heappop(heap)
+        start = max(arrive, server_free)
+        end = start + rng.expovariate(capacity_rps)   # 服务时间 ~ Exp(1/K)
+        latencies.append((end - arrive) * 1000)
+        server_free = end
+        if len(latencies) < concurrency * per_client:
+            heapq.heappush(heap, (end, client))
+    lat_sorted = sorted(latencies)
+
+    def pct(p: float) -> float:
+        idx = min(int(round(p / 100 * (len(lat_sorted) - 1))), len(lat_sorted) - 1)
+        return lat_sorted[idx]
+
+    return {"并发": concurrency, "RPS": round(len(latencies) / server_free, 2),
+            "p50ms": round(pct(50)), "p95ms": round(pct(95)), "p99ms": round(pct(99))}
+
+
+section("3.1 并发 1→32 的吞吐与延迟（单卡 8B，K=12 RPS）")
+CAPACITY_RPS = 12.0
+rows = [simulate(c, CAPACITY_RPS) for c in (1, 2, 4, 8, 16, 32)]
+grid(rows, columns=["并发", "RPS", "p50ms", "p95ms", "p99ms"])
+r8, r32 = rows[3], rows[5]
+print(f"\nK={CAPACITY_RPS} RPS 是硬上限：并发 8→32，吞吐几乎不变（{r8['RPS']}→{r32['RPS']} RPS），")
+print(f"p95 却从 {r8['p95ms']}ms 涨到 {r32['p95ms']}ms（约 {r32['p95ms'] / r8['p95ms']:.1f} 倍）")
+print("→ 加并发救不了吞吐，只会把延迟拉到 SLA 之外；要提吞吐只能加副本/加卡/换更小的模型")
+
+@@ md
+## 4. 容量估算：从 QPS 反推 GPU 数量
+
+一个能过评审的容量方案要回答四步：
+
+1. **峰值 QPS** = 日均 QPS × 峰值系数（一般 3~5 倍，大促取 10）；
+2. **单卡吞吐** = 压测得到的 RPS（含 batch），不是理论算力；
+3. **副本数** = ⌈峰值 QPS / 单卡 RPS × (1 + 余量)⌉，余量取 30%~50%（滚动发布时不掉容量）；
+4. **成本** = 副本数 × 单卡时价 × 730 小时/月。
+
+然后和公有 API 的账单比 —— **自建只有在「稳定高负载 + 数据合规要求」下才更便宜**。
+
+@@ code
+section("4.1 日 100 万请求的容量与成本对比")
+
+DAILY_REQUESTS = 1_000_000
+PEAK_FACTOR = 3.0
+AVG_QPS = DAILY_REQUESTS / 86_400
+PEAK_QPS = AVG_QPS * PEAK_FACTOR
+PER_GPU_RPS = CAPACITY_RPS
+HEADROOM = 1.4
+GPUS = math.ceil(PEAK_QPS / PER_GPU_RPS * HEADROOM)
+GPU_HOURLY = 0.75  # A10/L4 级别显卡的按时租用参考价
+
+print(f"  日均 QPS  : {AVG_QPS:.1f}")
+print(f"  峰值 QPS  : {PEAK_QPS:.1f}（×{PEAK_FACTOR}）")
+print(f"  单卡 RPS  : {PER_GPU_RPS}")
+print(f"  需要副本  : {GPUS} 张（含 {HEADROOM - 1:.0%} 余量）")
+self_host_month = GPUS * GPU_HOURLY * 730
+api_month = estimate_cost(2_500, 500, 0.40, 1.60) * DAILY_REQUESTS * 30   # gpt-4.1-mini
+
+rows = [
+    {"方案": "自建 vLLM（8B）", "月成本$": f"{self_host_month:,.0f}", "延迟": "p95 ~1.3s", "数据合规": "完全可控", "弹性": "差（扩容按天）"},
+    {"方案": "公有 API（gpt-4.1-mini）", "月成本$": f"{api_month:,.0f}", "延迟": "p95 ~1.8s", "数据合规": "需评估", "弹性": "好（秒级）"},
+]
+grid(rows, columns=["方案", "月成本$", "延迟", "数据合规", "弹性"])
+print(f"\n  自建便宜 {api_month / self_host_month:.0f} 倍 —— 但只有在「流量稳定 + 有 GPU 运维能力」时才成立")
+print(f"  若实际流量只有估算的 1/5，自建单价会翻 5 倍，反而不如 API")
+
+@@ md
+## 5. 容器化：把上面的东西固化
+
+生产部署的两个容器，职责完全不同，**不要打在一个镜像里**：
+
+- **推理容器**：GPU、权重、vLLM/SGLang。镜像大（GB 级）、启动慢（分钟级）、需要 GPU 调度。
+- **应用容器**：Agent 服务（FastAPI + LangGraph）。镜像小、启动快、CPU only、需要水平扩容。
+
+Dockerfile 的四个硬要求：
+
+1. **固定基础镜像 tag / digest**，不用 `latest`（否则明天构建出来的行为不一样）；
+2. **非 root 用户**跑应用进程（镜像漏洞提权的第一道门）；
+3. **`HEALTHCHECK`** 用业务端点，不用 `curl /`；
+4. **分层缓存**：先装依赖再拷代码，代码改动不触发依赖重装。
+
+@@ code
+DOCKERFILE_APP = """\
+# ---------- Agent 应用镜像（CPU） ----------
+FROM python:3.12-slim AS base
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+WORKDIR /app
+
+# 1) 先只拷依赖清单 → 代码改动不会击穿这层缓存
+COPY pyproject.toml uv.lock ./
+RUN pip install --no-cache-dir uv && uv sync --frozen --no-dev
+
+# 2) 再拷代码
+COPY src/ ./src/
+COPY apps/ ./apps/
+
+# 3) 非 root 运行
+RUN useradd -u 10001 -m appuser && chown -R appuser /app
+USER appuser
+
+# 4) 业务端点做健康检查（不是 curl /）
+HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \\
+  CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=2)"
+
+EXPOSE 8080
+CMD ["python", "-m", "uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8080"]
+"""
+
+DOCKERFILE_VLLM = """\
+# ---------- 推理镜像（GPU） ----------
+FROM vllm/vllm-openai:v0.6.3
+# 权重在构建期拉好，运行期不再访问外网
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+COPY ./models/qwen3-8b /models/qwen3-8b
+EXPOSE 8000
+HEALTHCHECK --interval=20s --timeout=5s --start-period=300s --retries=6 \\
+  CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/v1/models',timeout=4)"
+ENTRYPOINT ["python3", "-m", "vllm.entrypoints.openai.api_server"]
+CMD ["--model", "/models/qwen3-8b", "--max-model-len", "32768", "--gpu-memory-utilization", "0.90"]
+"""
+
+print(DOCKERFILE_APP)
+print("# " + "-" * 60)
+print(DOCKERFILE_VLLM)
+
+@@ code
+COMPOSE = """\
+# docker-compose.yml —— 应用与推理分离，健康检查各自独立
+services:
+  app:
+    build: { context: ., dockerfile: Dockerfile.app }
+    ports: ["8080:8080"]
+    environment:
+      MODEL_BASE_URL: "http://vllm:8000/v1"
+      MODEL_NAME: "qwen3-8b"
+      AGENT_LEARN_OFFLINE: "0"
+      BUDGET_USD_PER_TASK: "0.02"
+    depends_on:
+      vllm: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=2)"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+  vllm:
+    build: { context: ., dockerfile: Dockerfile.vllm }
+    command: ["--model", "/models/qwen3-8b", "--max-model-len", "32768",
+              "--gpu-memory-utilization", "0.90", "--max-num-seqs", "256"]
+    ports: ["8000:8000"]
+    volumes: ["model-cache:/models"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/v1/models',timeout=4)"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 300s          # 模型加载可能 5 分钟
+    restart: unless-stopped
+
+volumes:
+  model-cache:
+"""
+
+print(COMPOSE)
+print("要点：vllm 的 start_period=300s（模型加载慢），app 用 depends_on + service_healthy 等它就绪；")
+print("      探针打 /v1/models 而不是 /health，避免「进程活着但加载中」被当成可用")
+
+@@ md
+## 6. 怎么选部署方案
+
+| 场景 | 推荐方案 | 理由（数字） |
+| --- | --- | --- |
+| 开发调试 / 单机 Demo | **Ollama** | 0 GPU 运维，`ollama run` 即用；并发 1，别压测 |
+| 数据不能出域、低频调用 | **Ollama + 内网网关** | 一台 24G 显存机器可跑 8B；日万次以内成本最低 |
+| RAG 全家桶（chat + embedding + rerank） | **Xinference** | 一套服务三种端点（`/v1/chat`、`/v1/embeddings`、`/v1/rerank`），少维护两套 |
+| 超长 system prompt / 多轮对话 | **SGLang** | RadixAttention 做前缀复用，前缀越长收益越大 |
+| 稳定高流量、私有化交付 | **vLLM / SGLang + K8s** | 本例 100 万/日需 5 张卡、月 \$2.7k，比 API 便宜约 20 倍 |
+| 流量波动大 / 要最强模型 | **公有 API** | 0 固定成本、秒级弹性；只为实际 token 付费 |
+| 混合（推荐形态） | **路由 + 主备** | 简单任务走本地，复杂/峰值溢出到 API（03_03 的路由器） |
+
+三条判断口诀：
+
+1. **先算账再选型**：日请求 < 5 万时，自建的 GPU 闲置成本一定高于 API。
+2. **合规是硬约束，成本是软约束**：数据不能出域时，不提「API 更便宜」。
+3. **混合永远最优**：本地扛基线流量（可预测）、API 扛峰值（不可预测），比任何单一方案都稳。
+
+## 小结
+
+1. **Ollama 的默认值是坑**：`OLLAMA_NUM_PARALLEL=1`（第二请求排队）、`num_ctx=2048`（超长**静默截断**），
+   长 prompt 或压测前必须显式设置。
+2. **vLLM / SGLang 都提供 OpenAI 兼容 API**，所以客户端零改动；差异只在启动参数（`--tp`、`--max-model-len`、
+   `--gpu-memory-utilization` 等）。
+3. **三种探针职责不同**：startup（慢启动）、readiness（摘流量）、liveness（重启）；
+   模型服务的就绪探针必须打 `/v1/models` 或业务端点，**不能只看 `/health`**。
+4. **压测看四个指标**（RPS / TTFT / p95 / tokens-s），并且要理解 `RPS = min(C/S, K)`：
+   并发超过 `K×S` 后只涨延迟不涨吞吐（本例并发 8→32，吞吐持平 ~12 RPS，p95 涨约 3 倍）。
+5. **容量 = 峰值 QPS / 单卡 RPS × 余量**；本例 100 万/日需 5 张卡、月约 \$2.7k，约为公有 API 的 1/20。
+6. **应用与推理分容器**，Dockerfile 固定 tag、非 root、`HEALTHCHECK` 打业务端点、依赖层与代码层分开。
+
+## 练习
+
+1. 把 `simulate()` 的 `capacity_rps` 从 12 改成 40（相当于换更小的模型或加卡），重跑 3.1 的表，
+   算一算「同样 p95 < 1.5s 的约束下，最大能承载多少并发」。这个数字就是你的容量上限。
+2. 给 `readiness()` 加上「连续 3 次失败才摘流量」的抖动保护（提示：用一个失败计数器状态），
+   并说明为什么不能一次失败就摘流量。
+3. 写一份「Ollama → vLLM 迁移」的检查清单：至少包含端点、模型名、上下文长度、并发、
+   健康检查、许可证六项，并标出哪一项会导致线上行为变化。

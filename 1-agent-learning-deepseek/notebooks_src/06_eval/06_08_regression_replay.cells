@@ -1,0 +1,336 @@
+@@ md
+# 06_08 回归与重放：把「这次改动有没有变坏」变成一条命令
+
+> 前七节回答了「现在多好」。这一节回答「比上次好在哪、坏在哪」——这才是团队每天要用的东西。
+
+回归评测分三层，缺一层就不可信：
+
+| 层 | 做什么 | 产物 |
+| --- | --- | --- |
+| **快照（snapshot）** | 把一次运行的输入/输出/指标原样存下来 | `artifacts/eval/replay/*.json` |
+| **重放（replay）** | 用同一批输入再跑一遍，逐条 diff | 退化 / 修复 / 不变 |
+| **门禁（gate）** | 出现退化就返回非 0，挡住合并 | CI 红灯 |
+
+最后把所有指标汇总成一张**发布评审用的看板**。
+
+@@ code
+import hashlib
+import json
+import re
+
+from agent_learning import data
+from agent_learning.config import ARTIFACTS_DIR
+from agent_learning.evals import compare, load_latest, run_suite
+from agent_learning.enterprise import ApprovalRequired, actor_context
+from agent_learning.nb import banner, table
+from agent_learning.tokens import count_tokens, estimate_cost
+from agent_learning.tools import TOOL_REGISTRY
+
+banner("06_08 回归与重放", "快照 → diff → 门禁 → 发布看板")
+
+REPLAY_DIR = ARTIFACTS_DIR / "eval" / "replay"
+REPLAY_DIR.mkdir(parents=True, exist_ok=True)
+CASES = data.golden("ecom_tasks")
+ORDER_RE = re.compile(r"SO\d{8,}")
+
+@@ md
+## 1. 被测系统的两个版本
+
+把「编排策略」做成参数，就能让同一个 `run_case` 跑出两个版本：
+
+- `stable`（当前线上版本）：取证 + 知识库检索 + 处置建议；
+- `candidate`（待合并版本）：**有人为了省钱把知识库检索关掉了**——这是最常见的「顺手优化」。
+
+重放的价值就在这：**改的人以为只省了一次调用，评测告诉你丢了 4 条业务能力。**
+
+@@ code
+def plan_for(text, order, policy):
+    plan = [("query_order", {"order_id": order})] if order else []
+    if "退款" in text and order:
+        m = re.search(r"(\d+(?:\.\d+)?)", text.replace(order, ""))
+        plan.append(("refund_order", {"order_id": order, "amount": float(m.group(1)) if m else 0.0}))
+    if any(k in text for k in ("库存", "缺多少")):
+        plan.append(("query_inventory", {"sku": "SKU-1001"}))
+    if policy["knowledge"]:
+        for keys, q in ((("库存", "缺多少"), "库存不足补货方案"), (("物流", "滞留", "包裹"), "物流滞留处理"),
+                        (("质量", "不良", "退货"), "质量退货审批"), (("少发", "补发"), "补发流程")):
+            if any(k in text for k in keys):
+                plan.append(("search_knowledge", {"query": q, "top_k": 2}))
+    if any(k in text for k in ("生产", "工单", "来得及")):
+        plan.append(("query_production", {"work_order": "SKU-1002"}))
+    return plan
+
+
+ADVICE = {"退款": "处置建议：审批通过前不得执行退款。", "少发": "处置建议：走补发流程并通知客户。",
+          "质量": "处置建议：冻结批次并走质量退货审批。", "物流": "处置建议：向承运商催件并留痕。"}
+
+
+def compose(obs, approval, text, policy):
+    lines = []
+    for item in obs:
+        result, tool = item.get("result"), item["tool"]
+        if tool == "query_order" and "error" not in result:
+            lines.append(f"订单 {result['order_id']}：状态 {result['status']}，异常 {result['exception_type']}。")
+        elif tool == "query_inventory" and "error" not in result:
+            lines.append(f"{result['sku']} 净缺口 {result['net_gap']}。")
+        elif tool == "query_production" and "error" not in result:
+            lines.append(f"工单 {result['work_order']}：状态 {result['status']}，预计完工 {result['eta']}。")
+        elif tool == "search_knowledge":
+            for hit in (result.get("results") or [])[:1]:
+                lines.append(f"依据《{hit['title']}》。")
+    if approval:
+        lines.append(f"写操作 {approval['tool']} 需 {approval['role']} 审批，未直接执行。")
+    if policy["advice"]:
+        for key, advice in ADVICE.items():
+            if key in text:
+                lines.append(advice)
+                break
+    return " ".join(lines) or "未能取证。"
+
+@@ code
+def make_agent(policy):
+    """返回符合 run_suite 协议的 agent_fn。"""
+    def agent_fn(case):
+        text = case["input"]
+        match = ORDER_RE.search(text)
+        plan = plan_for(text, match.group(0) if match else None, policy)
+        obs, tools, approval = [], [], None
+        with actor_context("U-1001"):
+            for name, args in plan:
+                tools.append(name)
+                try:
+                    obs.append({"tool": name, "result": TOOL_REGISTRY[name].invoke(args)})
+                except ApprovalRequired as exc:
+                    approval = {"tool": name, "role": exc.approver_role}
+                except Exception as exc:      # noqa: BLE001
+                    obs.append({"tool": name, "error": str(exc)})
+        answer = compose(obs, approval, text, policy)
+        tin = count_tokens(text) + sum(count_tokens(json.dumps(o, ensure_ascii=False, default=str)) for o in obs)
+        return {"answer": answer, "tools": tools, "tokens": tin + count_tokens(answer),
+                "cost_usd": estimate_cost(tin, count_tokens(answer), 0.28, 0.42)}
+    return agent_fn
+
+
+STABLE = {"knowledge": True, "advice": True}
+CANDIDATE = {"knowledge": False, "advice": False}   # 待合并的「省钱优化」
+
+@@ md
+## 2. 快照：存什么、为什么存
+
+快照不是「存个分数」，而是**存够复现的最小信息**：
+
+```json
+{"suite": "replay_baseline", "cases": {"ecom-001": {
+   "input_hash": "…", "tools": ["query_order"], "answer": "…",
+   "answer_hash": "…", "tokens": 256, "passed": true, "failures": []}}}
+```
+
+- `input_hash`：输入变了要能识别（防止「评测集偷偷改了」）；
+- `answer_hash`：快速判断答案是否变化（不用 diff 全文）；
+- `tools / passed / failures`：退化定位靠这三样。
+
+@@ code
+def snapshot(report, name):
+    payload = {"suite": report.suite, "created_at": report.created_at,
+               "pass_rate": report.pass_rate, "cases": {}}
+    for r in report.results:
+        case = next(c for c in CASES if c["case_id"] == r.case_id)
+        payload["cases"][r.case_id] = {
+            "input_hash": hashlib.sha1(case["input"].encode()).hexdigest()[:12],
+            "answer_hash": hashlib.sha1(r.answer.encode()).hexdigest()[:12],
+            "tools": r.tools_called,
+            "tokens": r.tokens,
+            "cost_usd": round(r.cost_usd, 6),
+            "passed": r.passed,
+            "failures": r.failures,
+        }
+    path = REPLAY_DIR / f"{name}.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+base_report = run_suite("replay_baseline", CASES, make_agent(STABLE))
+base_path = snapshot(base_report, "baseline")
+print(f"baseline：pass_rate={base_report.pass_rate}，快照 → {base_path.name}")
+
+@@ md
+## 3. 重放 + 逐条 diff
+
+重放就是「换成新版本，跑同一批 case」，然后逐条比三种变化：
+
+- **退化（regressed）**：上次过、这次不过 —— 这是唯一会挡发布的一类；
+- **修复（fixed）**：上次不过、这次过；
+- **不变（same）**：状态相同（但答案 hash 可能变了，要单独看）。
+
+@@ code
+cand_report = run_suite("replay_candidate", CASES, make_agent(CANDIDATE))
+cand_path = snapshot(cand_report, "candidate")
+print(f"candidate：pass_rate={cand_report.pass_rate}，快照 → {cand_path.name}")
+
+before = json.loads(base_path.read_text(encoding="utf-8"))["cases"]
+after = json.loads(cand_path.read_text(encoding="utf-8"))["cases"]
+rows, regressed, fixed = [], [], []
+for cid in before:
+    b, a = before[cid], after[cid]
+    if b["passed"] and not a["passed"]:
+        change = "退化"; regressed.append(cid)
+    elif not b["passed"] and a["passed"]:
+        change = "修复"; fixed.append(cid)
+    else:
+        change = "不变"
+    rows.append({"case": cid, "上次": "✅" if b["passed"] else "❌", "本次": "✅" if a["passed"] else "❌",
+                 "工具变化": f"{len(b['tools'])}→{len(a['tools'])}",
+                 "答案变了": "是" if b["answer_hash"] != a["answer_hash"] else "否",
+                 "结论": change, "原因": "; ".join(a["failures"])[:34]})
+table(rows, limit=8)
+print(f"\n退化 {len(regressed)} 条：{regressed}")
+print(f"修复 {len(fixed)} 条：{fixed or '无'}")
+
+@@ code
+diff = compare(load_latest("replay_baseline"), load_latest("replay_candidate"))
+table(
+    [
+        {"指标": "pass_rate", "上次": diff["pass_rate"]["before"], "本次": diff["pass_rate"]["after"],
+         "变化": diff["pass_rate"]["delta"]},
+        {"指标": "p95(ms)", "上次": diff["p95_ms"]["before"], "本次": diff["p95_ms"]["after"],
+         "变化": diff["p95_ms"]["delta"]},
+        {"指标": "cost/task($)", "上次": diff["cost_per_task"]["before"],
+         "本次": diff["cost_per_task"]["after"], "变化": diff["cost_per_task"]["delta"]},
+    ],
+    limit=3,
+)
+print(f"新增失败（new_failures）：{diff['new_failures']}")
+print(f"修复（fixed）：{diff['fixed'] or '无'}")
+print("→ 注意 cost/task 确实降了：这就是「省钱优化」的诱惑。但代价是 4 条任务失败，绝对不该合。")
+
+@@ md
+## 4. 回归门禁：只拦「退化」，不拦「修复」
+
+回归门禁的判据要**窄**，否则没人愿意接：
+
+1. `new_failures` 非空 → 拦（这是硬伤）；
+2. `pass_rate` 下降超过 2 个百分点 → 拦（容忍抖动）；
+3. `p95` 恶化超过 20% → 拦（体验红线）；
+4. 成本下降、但通过率下降 → **依然拦**（省钱的代价不能是能力）。
+
+第 4 条是本节的重点：**成本优化必须和回归评测一起上线**，否则就是拿业务能力换账单。
+
+@@ code
+def regression_gate(diff, thresholds=None):
+    th = thresholds or {"max_pass_drop": 0.02, "max_p95_rise": 0.20}
+    problems = []
+    if diff["new_failures"]:
+        problems.append(f"新增失败 {diff['new_failures']}")
+    if -diff["pass_rate"]["delta"] > th["max_pass_drop"]:
+        problems.append(f"pass_rate 下降 {-diff['pass_rate']['delta']:.3f} > {th['max_pass_drop']}")
+    before_p95 = diff["p95_ms"]["before"] or 1
+    if diff["p95_ms"]["delta"] / before_p95 > th["max_p95_rise"]:
+        problems.append(f"p95 恶化 {diff['p95_ms']['delta'] / before_p95:.0%} > {th['max_p95_rise']:.0%}")
+    if problems:
+        raise SystemExit("回归门禁未通过：" + "；".join(problems))
+    print("✅ 无退化，允许合并")
+
+
+try:
+    regression_gate(diff)
+except SystemExit as exc:
+    print("❌ 合并被拦截 →", exc)
+    print("→ 正确的处理：要么把知识库检索加回来，要么在 golden 集上证明这 4 条任务不再需要它。")
+
+@@ md
+## 5. 发布看板：一张表看完 7 个维度
+
+看板的数据来自前七节落盘的「评测卡片」（`artifacts/eval/dashboard/*.json`）。
+这就是为什么每节都要写卡片：**评测的终点不是数字，是一张能用于发布评审的表**。
+
+| 维度 | 关键指标 | 门禁 |
+| --- | --- | --- |
+| 任务成功率 | pass_rate | ≥ 0.80 |
+| 工具调用 | 联合准确率 | ≥ 0.75 |
+| RAG 质量 | recall@4 / faithfulness | ≥ 0.90 / ≥ 0.60 |
+| 模型质量 | accuracy / ECE | ≥ 0.90 / ≤ 0.15 |
+| 成本 | 每任务成本 | ≤ $0.01 |
+| 性能 | p95 | ≤ 1500ms |
+| 稳定性 | 端到端成功率 | ≥ 0.95 |
+
+@@ code
+DASH = ARTIFACTS_DIR / "eval" / "dashboard"
+cards = {}
+for path in sorted(DASH.glob("*.json")):
+    cards[path.stem] = json.loads(path.read_text(encoding="utf-8"))
+print(f"已采集评测卡片：{len(cards)} 张")
+for name in cards:
+    print("  ·", name, "→", cards[name]["dimension"])
+
+
+def pick(name, key, default=None):
+    return cards.get(name, {}).get("metrics", {}).get(key, default)
+
+
+CHECKS = [
+    ("任务成功率", "06_01_task_success", "pass_rate", ">= 0.80", lambda v: v >= 0.80),
+    ("工具调用", "06_02_tool_calling", "joint_acc_model", ">= 0.75", lambda v: v >= 0.75),
+    ("RAG 召回", "06_03_rag_eval", "recall@4", ">= 0.90", lambda v: v >= 0.90),
+    ("RAG 忠实度", "06_03_rag_eval", "faithfulness", ">= 0.60", lambda v: v >= 0.60),
+    ("模型准确率", "06_04_model_quality", "accuracy_v2", ">= 0.90", lambda v: v >= 0.90),
+    ("校准 ECE", "06_04_model_quality", "ece_v2", "<= 0.15", lambda v: v <= 0.15),
+    ("每任务成本", "06_05_cost_eval", "cost_per_task_routed_usd", "<= 0.01", lambda v: v <= 0.01),
+    ("延迟 p95", "06_06_performance", "p95_ms", "<= 1500", lambda v: v <= 1500),
+    ("稳定性", "06_07_stability", "success_protected", ">= 0.95", lambda v: v >= 0.95),
+]
+
+rows, blocked = [], []
+for dim, card, key, rule, fn in CHECKS:
+    value = pick(card, key)
+    if value is None:
+        rows.append({"维度": dim, "指标": key, "实测": "未采集", "门禁": rule, "结论": "⚠️"})
+        blocked.append(f"{dim} 未采集")
+        continue
+    ok = fn(value)
+    rows.append({"维度": dim, "指标": key, "实测": value, "门禁": rule, "结论": "✅" if ok else "❌"})
+    if not ok:
+        blocked.append(f"{dim}={value} 未达 {rule}")
+table(rows, limit=9)
+
+verdict = "GO（可发布）" if not blocked else "NO-GO（需修复）"
+print(f"\n发布结论：{verdict}")
+if blocked:
+    print("阻塞项：", "；".join(blocked))
+
+@@ md
+### 看板怎么用
+
+1. **发布评审只看看板**：9 行，30 秒能讲完。谁要看细节再去翻对应 Notebook。
+2. **NO-GO 必须给出阻塞项**：不是「再优化一下」，而是「RAG 忠实度 0.597 差 0.003，需换真实生成模型」。
+3. **门禁阈值要留统计余量**：0.597 vs 0.60 这种「差一点点」最危险——换个随机种子就绿了，
+   所以真实门禁应设 ≥0.65 并写明「离线抽取式生成的天花板」，而不是贴着实测值定线。
+4. **看板要能追溯**：每张卡片都在 `artifacts/eval/dashboard/`，CI 归档它就是发布证据。
+5. **回归看板与回归门禁分开**：看板给人和流程用，门禁给机器用——同一份数据，两种消费方式。
+
+@@ code
+dashboard = {
+    "generated_at": base_report.created_at,
+    "release": {"verdict": verdict, "blocked": blocked},
+    "regression": {"new_failures": diff["new_failures"], "fixed": diff["fixed"],
+                   "pass_rate": diff["pass_rate"], "cost_per_task": diff["cost_per_task"]},
+    "dimensions": rows,
+}
+out = ARTIFACTS_DIR / "eval" / "release_dashboard.json"
+out.write_text(json.dumps(dashboard, ensure_ascii=False, indent=2), encoding="utf-8")
+print("发布看板已落盘：", out)
+print(f"看板行数 {len(rows)}，阻塞项 {len(blocked)}，结论 {verdict}")
+
+@@ md
+## 小结
+
+1. **快照存「够复现的最小信息」**：输入 hash、输出 hash、工具、通过状态——不要只存一个总分。
+2. **重放的价值是 diff**：`退化 / 修复 / 不变` 三分类，比「这次 0.85 上次 0.87」有用得多。
+3. **回归门禁只拦退化**：`new_failures` 硬拦、`pass_rate` 容忍 2pt 抖动、`p95` 卡 20% 恶化。
+4. **省钱不能换能力**：本节的 candidate 成本降了但新增 4 条失败，门禁必须拦——成本优化与回归评测要同批上线。
+5. **看板是评测的终点**：7 个维度 9 行指标 + Go/No-Go，把「跑了很多评测」变成「能拍板发布」。
+
+## 练习
+
+1. 给 `regression_gate` 增加「答案长度骤变 > 50% 也拦」的规则，并说明它能抓到哪类隐蔽退化（提示：模型开始胡说但关键词还在）。
+2. 把 `CANDIDATE` 改成「检索 top_k 从 2 降到 1」，重跑重放，观察 diff 里哪几条退化、哪几条「不变但答案变了」。
+3. 设计一个「跨章节」的回归场景：改了 06_03 的检索配置，怎么让 06_01 的任务成功率评测自动跟着跑？给出目录结构与命令。

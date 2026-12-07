@@ -1,0 +1,25 @@
+{
+  "name": "agent-learning-console",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Agent 综合案例 Web 控制台：电商履约 + 企业运维",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && node scripts/build.mjs",
+    "build:standard": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "type-check": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "pinia": "^3.0.4",
+    "vue": "^3.5.46",
+    "vue-router": "^4.6.5"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.8",
+    "vue-tsc": "^3.3.14"
+  }
+}

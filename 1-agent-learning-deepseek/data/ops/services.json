@@ -1,0 +1,147 @@
+{
+  "services": [
+    {
+      "name": "order-service",
+      "tier": "P0",
+      "owner": "交易平台组",
+      "language": "Java 21",
+      "replicas": 6,
+      "slo": {"availability": 0.999, "p99_latency_ms": 300},
+      "dependencies": ["mysql-order", "redis-cache", "message-broker"],
+      "runbook": "RB-DB-POOL"
+    },
+    {
+      "name": "inventory-service",
+      "tier": "P1",
+      "owner": "供应链平台组",
+      "language": "Go 1.22",
+      "replicas": 4,
+      "slo": {"availability": 0.995, "p99_latency_ms": 500},
+      "dependencies": ["mysql-order", "redis-cache"],
+      "runbook": "RB-REDIS-EVICT"
+    },
+    {
+      "name": "payment-gateway",
+      "tier": "P0",
+      "owner": "支付组",
+      "language": "Java 21",
+      "replicas": 8,
+      "slo": {"availability": 0.9995, "p99_latency_ms": 200},
+      "dependencies": ["mysql-order", "message-broker"],
+      "runbook": "RB-CERT-EXPIRE"
+    },
+    {
+      "name": "message-broker",
+      "tier": "P0",
+      "owner": "中间件组",
+      "language": "RocketMQ 5.x",
+      "replicas": 3,
+      "slo": {"availability": 0.999, "p99_latency_ms": 50},
+      "dependencies": [],
+      "runbook": "RB-MQ-BACKLOG"
+    },
+    {
+      "name": "mysql-order",
+      "tier": "P0",
+      "owner": "DBA 组",
+      "language": "MySQL 8.0",
+      "replicas": 1,
+      "slo": {"availability": 0.9995, "p99_latency_ms": 20},
+      "dependencies": [],
+      "runbook": "RB-DB-POOL"
+    },
+    {
+      "name": "redis-cache",
+      "tier": "P1",
+      "owner": "中间件组",
+      "language": "Redis 7.2",
+      "replicas": 3,
+      "slo": {"availability": 0.999, "p99_latency_ms": 5},
+      "dependencies": [],
+      "runbook": "RB-REDIS-EVICT"
+    },
+    {
+      "name": "k8s-prod",
+      "tier": "P0",
+      "owner": "SRE 组",
+      "language": "Kubernetes 1.30",
+      "replicas": 0,
+      "slo": {"availability": 0.9999, "p99_latency_ms": 0},
+      "dependencies": [],
+      "runbook": "RB-K8S-CRASHLOOP"
+    }
+  ],
+  "alerts": [
+    {
+      "alert_id": "ALERT-9001",
+      "service": "order-service",
+      "title": "order-service P99 延迟 2300ms 超过 SLO 300ms",
+      "severity": "P1",
+      "fired_at": "2024-06-01T09:12:00+08:00",
+      "metric": {"p99_latency_ms": 2300, "error_rate": 0.021, "qps": 820},
+      "labels": {"env": "prod", "region": "cn-east-1"},
+      "status": "FIRING"
+    },
+    {
+      "alert_id": "ALERT-9002",
+      "service": "mysql-order",
+      "title": "MySQL 连接数 198/200，接近上限",
+      "severity": "P0",
+      "fired_at": "2024-06-01T09:15:00+08:00",
+      "metric": {"connections": 198, "max_connections": 200, "slow_queries": 47},
+      "labels": {"env": "prod", "instance": "mysql-order-01"},
+      "status": "FIRING"
+    },
+    {
+      "alert_id": "ALERT-9003",
+      "service": "redis-cache",
+      "title": "Redis 内存使用率 96%，出现大量 evicted_keys",
+      "severity": "P1",
+      "fired_at": "2024-06-01T09:18:00+08:00",
+      "metric": {"used_memory_pct": 0.96, "evicted_keys": 128340, "hit_rate": 0.71},
+      "labels": {"env": "prod", "instance": "redis-cache-02"},
+      "status": "FIRING"
+    },
+    {
+      "alert_id": "ALERT-9004",
+      "service": "k8s-prod",
+      "title": "inventory-service Pod CrashLoopBackOff (restarts=17)",
+      "severity": "P0",
+      "fired_at": "2024-06-01T09:20:00+08:00",
+      "metric": {"restarts": 17, "ready_replicas": 2, "desired_replicas": 4},
+      "labels": {"env": "prod", "namespace": "supply", "pod": "inventory-service-7d9f-2xk"},
+      "status": "FIRING"
+    },
+    {
+      "alert_id": "ALERT-9005",
+      "service": "message-broker",
+      "title": "订单事件 Topic 积压 120k 条，消费延迟 18 分钟",
+      "severity": "P1",
+      "fired_at": "2024-06-01T09:25:00+08:00",
+      "metric": {"backlog": 120000, "consumer_lag_minutes": 18, "tps": 340},
+      "labels": {"env": "prod", "topic": "order-events"},
+      "status": "FIRING"
+    },
+    {
+      "alert_id": "ALERT-9006",
+      "service": "payment-gateway",
+      "title": "支付网关 TLS 证书将在 7 天后过期",
+      "severity": "P2",
+      "fired_at": "2024-06-01T08:00:00+08:00",
+      "metric": {"days_to_expiry": 7},
+      "labels": {"env": "prod", "domain": "pay.example.com"},
+      "status": "FIRING"
+    }
+  ],
+  "incidents": [
+    {
+      "incident_id": "INC-2024-0601",
+      "title": "订单查询超时导致下单失败率上升",
+      "status": "OPEN",
+      "severity": "P1",
+      "started_at": "2024-06-01T09:12:00+08:00",
+      "affected_services": ["order-service", "mysql-order"],
+      "commander": "oncall-sre-01"
+    }
+  ]
+}

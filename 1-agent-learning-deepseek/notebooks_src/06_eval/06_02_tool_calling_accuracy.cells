@@ -1,0 +1,293 @@
+@@ md
+# 06_02 工具调用准确率：选对工具 ≠ 用对工具
+
+> 任务成功率是「结果指标」，工具调用准确率是「过程指标」。结果差的时候，
+> 过程指标告诉你到底是**选错了工具**，还是**参数填错了**——这两类问题的修法完全不同。
+
+工具调用有三个独立的失败点，必须分开度量：
+
+| 失败点 | 表现 | 典型修法 |
+| --- | --- | --- |
+| 该不该调 | 本该直接回答却硬调工具，或该调却不调 | 减少工具数量、加 `tool_choice`、改系统提示 |
+| 选哪个 | 调了 `refund_order`，其实该调 `search_knowledge` | 重写工具描述、加 few-shot、做工具路由 |
+| 参数对不对 | 工具对了，但 `work_order` 传成了 `WO-2405`（截断） | 参数校验、枚举约束、schema 收紧 |
+
+本节用 `data.golden("tool_calls")` 的 12 条样本，把「模型直选」和「手写路由」两条路线都跑一遍。
+
+@@ code
+import json
+import re
+
+from agent_learning import data
+from agent_learning.evals import accuracy, confusion_matrix
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, table
+from agent_learning.tools import ALL_TOOLS, tool_manifest
+
+banner("06_02 工具调用准确率", "选择准确率 + 参数正确率 + 混淆矩阵")
+print(describe(get_model()))
+print(f"可选工具：{len(ALL_TOOLS)} 个 → 单步选择就是一个 {len(ALL_TOOLS)} 分类问题")
+
+@@ md
+## 1. 数据集与三条口径
+
+`tool_calls` 每条只有 `query`、`expected_tool`、`args_contains` 三个字段，极简但够用：
+
+- **选择准确率**：`sel_acc = 1/N · Σ 1[tool_i == gold_i]`
+- **参数正确率**：`arg_acc = 1/N · Σ 1[tool_i == gold_i ∧ ∀(k,v)∈args_contains, v ⊆ args_i]`
+  —— 用「包含」而不是「全等」，因为业务参数常带额外字段（如 `reason`），不应该判错
+- **联合准确率**：`joint = 1/N · Σ 1[选对 ∧ 参数对]`，这才是**端到端一次调用成功**的概率
+
+> 为什么不用「工具调用次数」当指标？因为「调了 3 次都错」和「调了 1 次就错」在用户体验上是无差别的，
+> 但前者多烧 3 倍钱。次数留给 06_05 的成本专题。
+
+@@ code
+CASES = data.golden("tool_calls")
+print(f"样本数：{len(CASES)}\n")
+table(
+    [
+        {
+            "i": i,
+            "用户输入": c["query"][:30],
+            "期望工具": c["expected_tool"],
+            "参数约束": json.dumps(c["args_contains"], ensure_ascii=False)[:28] or "（无）",
+        }
+        for i, c in enumerate(CASES, 1)
+    ],
+    limit=12,
+)
+
+@@ md
+## 2. 策略 A：模型直选（function calling）
+
+真实模型的做法是：把 16 个工具的 schema 一起塞进 prompt，让模型输出一个 `tool_calls`。
+这一步**本质上就是分类**——所以「工具描述写得像不像人话」直接决定准确率。
+
+下面用离线模型跑一遍。它内部按「用户输入 vs 工具名+描述」的字面重合度打分，
+可以看作一个**没有世界知识的弱 baseline**：它选对的说明描述够清晰，选错的往往是描述有歧义。
+
+@@ code
+bound = get_model().bind_tools(ALL_TOOLS)
+
+
+def model_pick(query):
+    """模型直选：一次调用返回 (工具名, 参数)。"""
+    msg = bound.invoke(query)
+    calls = getattr(msg, "tool_calls", []) or []
+    if not calls:
+        return None, {}
+    return calls[0]["name"], calls[0]["args"]
+
+
+preds, labels, arg_flags, picked = [], [], [], []
+for case in CASES:
+    name, args = model_pick(case["query"])
+    blob = json.dumps(args, ensure_ascii=False)
+    ok_arg = name == case["expected_tool"] and all(str(v) in blob for v in case["args_contains"].values())
+    preds.append(name or "<none>")
+    labels.append(case["expected_tool"])
+    arg_flags.append(ok_arg)
+    picked.append((case, name, args))
+
+SEL_A = accuracy(preds, labels)
+ARG_A = round(sum(arg_flags) / len(CASES), 3)
+sel_hits = sum(1 for p, l in zip(preds, labels) if p == l)
+SEL_GIVEN = round(sum(arg_flags) / max(sel_hits, 1), 3)
+print(f"策略 A 模型直选：sel_acc={SEL_A}  arg_acc(联合)={ARG_A}  arg_acc(选对前提下)={SEL_GIVEN}")
+
+@@ md
+## 3. 混淆矩阵：错的到底错到哪去了
+
+`evals.confusion_matrix(preds, labels)` 返回 `{真实标签: {预测标签: 次数}}`。
+行是「应该调什么」，列是「实际调了什么」；对角线是正确，非对角线就是**混淆方向**。
+
+看混淆矩阵不是看「错了几条」，而是找**成对出现的系统性混淆**：
+如果 `search_knowledge → refund_order` 出现多次，那问题在描述，不在模型。
+
+下面按「期望工具 → 预测分布」逐行打印，比宽表更好读（11 个预测列在终端会折行）。
+
+@@ code
+matrix = confusion_matrix(preds, labels)
+
+print(f"{'期望工具':<18}{'样本':>4}  预测分布")
+print("-" * 66)
+correct = 0
+for gold in sorted(matrix):
+    hits = matrix[gold]
+    dist = ", ".join(f"{pred}×{n}" for pred, n in sorted(hits.items()))
+    correct += hits.get(gold, 0)
+    mark = "" if set(hits) == {gold} else "   ← 有混淆"
+    print(f"{gold:<18}{sum(hits.values()):>4}  {dist}{mark}")
+print("-" * 66)
+print(f"对角线命中 {correct}/{len(CASES)}，混淆 {len(CASES) - correct} 条 → sel_acc = {correct / len(CASES):.3f}")
+print("非对角线错误（期望 → 实际）：")
+for gold, hits in matrix.items():
+    for pred, n in hits.items():
+        if pred != gold:
+            print(f"  · {gold} → {pred}  x{n}")
+
+@@ md
+## 4. 错因归类：选错工具 vs 参数错
+
+这一步是本节的重点。同一个「❌」，可能是完全不同的病：
+
+| 实测现象 | 根因 | 为什么 |
+| --- | --- | --- |
+| `工单 WO-2405-002` 被抽成 `WO-2405` | **参数错** | 离线抽取用 `[A-Z]{2,6}-?\d{3,}`，把 `-002` 当数字尾巴丢了 |
+| `search_knowledge` 被选成 `refund_order` | **选错工具** | 用户说「退货」，而 `refund_order` 的描述里有「退款」，字面匹配把写工具选了进来 |
+| `query_service` 被选成 `restart_service` | **选错工具** | 「负责人」和「重启」的描述都含「服务」，匹配打平时**危险工具优先** |
+| `command` 传了整句、`alert_id` 被塞进 `service` | **评测漏判** | `args_contains` 为空就「怎么填都算对」，指标被系统性高估 |
+
+前两条是模型/抽取的问题，第四条是**评测集自身的问题**——这是最容易漏的一类。
+评测集的参数约束写得太松，门禁就会整体虚高，等到线上才发现「参数全错但评测全绿」。
+
+**判据很简单**：`期望工具 == 实际工具` 吗？是 → 只看参数；否 → 先别管参数。
+
+@@ code
+def root_cause(case, name, ok_arg):
+    if name != case["expected_tool"]:
+        return "选错工具"
+    if not ok_arg:
+        return "参数错"
+    return "全对"
+
+
+rows, causes = [], []
+for case, name, args in picked:
+    blob = json.dumps(args, ensure_ascii=False)
+    ok_arg = all(str(v) in blob for v in case["args_contains"].values()) and name == case["expected_tool"]
+    cause = root_cause(case, name, ok_arg)
+    causes.append(cause)
+    rows.append({"输入": case["query"][:22], "期望": case["expected_tool"], "实际": name or "-",
+                 "实际参数": blob[:26], "归因": cause})
+table(rows, limit=12)
+
+from collections import Counter
+
+print("\n归因分布：", dict(Counter(causes)))
+print(f"结论：{len(CASES)} 条里选错 {causes.count('选错工具')} 条、参数错 {causes.count('参数错')} 条、全对 {causes.count('全对')} 条")
+print(f"→ 若只修参数（不动选择），上限是 {(causes.count('全对') + causes.count('参数错')) / len(CASES):.1%}；")
+print(f"→ 若只修选择（不动参数），上限是 {(causes.count('全对') + causes.count('选错工具')) / len(CASES):.1%}。")
+
+@@ md
+## 5. 策略 B：手写路由
+
+既然工具选择是分类，那也可以不用模型——用规则。把「意图关键词 → 工具 → 参数抽取」写成确定性函数，
+在**封闭工具集 + 固定句式**的场景下它又快又准。
+
+但请记住它的适用边界（这也是为什么生产环境仍然需要模型）：
+
+- 工具集一扩到 50 个，规则就变成不可维护的 `if` 地狱；
+- 用户话术一换（「这单多久到」而不是「物流到哪了」），规则直接失效；
+- 规则对**参数抽取**更脆弱，正则一改就可能静默出错。
+
+@@ code
+SERVICE_NAMES = [s["name"] for s in data.ops()["services"]]
+ORDER_RE = re.compile(r"SO\d{8,}")
+SKU_RE = re.compile(r"SKU-\d{4}")
+WO_RE = re.compile(r"WO-\d{4}-\d{3}")
+ALERT_RE = re.compile(r"ALERT-\d+")
+
+
+def amount_of(query, order_id):
+    cleaned = query.replace(order_id, "") if order_id else query
+    m = re.search(r"(\d+(?:\.\d+)?)", cleaned)
+    return float(m.group(1)) if m else 0.0
+
+
+def route(query):
+    """规则路由：意图关键词 → (工具, 参数)。顺序即优先级。"""
+    order = ORDER_RE.search(query)
+    oid = order.group(0) if order else None
+    service = next((s for s in SERVICE_NAMES if s in query), None)
+    alert = ALERT_RE.search(query)
+    if "写回" in query:
+        return "write_back_erp", {"order_id": oid, "note": query[:40]}
+    if "退款" in query:
+        return "refund_order", {"order_id": oid, "amount": amount_of(query, oid)}
+    if "补发" in query:
+        return "create_reship", {"order_id": oid, "qty": 1}
+    if "重启" in query:
+        return "restart_service", {"service": service}
+    if alert or "告警" in query:
+        return "query_alerts", {"alert_id": alert.group(0) if alert else None}
+    if "诊断" in query or "show " in query.lower():
+        return "run_diagnostic", {"command": query.split("诊断")[0].replace("跑一下", "").strip()}
+    sku = SKU_RE.search(query)
+    if sku and "库存" in query:
+        return "query_inventory", {"sku": sku.group(0)}
+    wo = WO_RE.search(query)
+    if wo or "工单" in query:
+        return "query_production", {"work_order": wo.group(0) if wo else query}
+    if service or "负责人" in query:
+        return "query_service", {"service": service}
+    if oid and ("订单" in query or "物流" in query):
+        return "query_order", {"order_id": oid}
+    return "search_knowledge", {"query": query[:30]}
+
+@@ code
+preds_b, arg_flags_b = [], []
+for case in CASES:
+    name, args = route(case["query"])
+    blob = json.dumps(args, ensure_ascii=False)
+    preds_b.append(name)
+    arg_flags_b.append(name == case["expected_tool"] and all(str(v) in blob for v in case["args_contains"].values()))
+
+SEL_B = accuracy(preds_b, labels)
+ARG_B = round(sum(arg_flags_b) / len(CASES), 3)
+table(
+    [
+        {"路线": "A 模型直选", "选择准确率": SEL_A, "参数正确率": ARG_A, "联合准确率": round(sum(arg_flags) / len(CASES), 3)},
+        {"路线": "B 手写路由", "选择准确率": SEL_B, "参数正确率": ARG_B, "联合准确率": ARG_B},
+        {"路线": "差值 B-A", "选择准确率": round(SEL_B - SEL_A, 3), "参数正确率": round(ARG_B - ARG_A, 3), "联合准确率": round(ARG_B - ARG_A, 3)},
+    ],
+    limit=3,
+)
+
+@@ md
+### 怎么读这张对比表
+
+1. **规则赢在封闭集**：12 条句式固定的样本上它接近满分，但这是**过拟合**，不是能力。
+2. **模型输在参数而非选择**：A 的选择准确率已经不低，真正拖后腿的是「把 ID 抠短了」这种抽取错误——
+   这在生产里应该用 **Pydantic 校验 + 枚举约束**兜住，而不是指望模型自觉。
+3. **正确姿势是分层**：模型负责「选哪个工具 + 抽参数」，代码负责「参数合法吗 + 越权吗 + 要不要审批」。
+   评测要分别度量这两层，否则永远不知道该改 prompt 还是改 schema。
+
+> 12 条样本的统计功效很弱：1 条错就等于 8.3 个百分点。上 CI 前建议扩到 100+ 条，
+> 并且**必须包含反例**（无工具可用的闲聊、需要拒答的越权请求），否则指标会虚高。
+
+@@ code
+from agent_learning.config import ARTIFACTS_DIR
+
+card = {
+    "dimension": "工具调用",
+    "metrics": {
+        "sel_acc_model": SEL_A,
+        "arg_acc_model": ARG_A,
+        "joint_acc_model": round(sum(arg_flags) / len(CASES), 3),
+        "sel_acc_rule": SEL_B,
+        "joint_acc_rule": ARG_B,
+        "pick_errors": causes.count("选错工具"),
+        "arg_errors": causes.count("参数错"),
+        "total": len(CASES),
+    },
+}
+target = ARTIFACTS_DIR / "eval" / "dashboard"
+target.mkdir(parents=True, exist_ok=True)
+(target / "06_02_tool_calling.json").write_text(json.dumps(card, ensure_ascii=False, indent=2), encoding="utf-8")
+print("评测卡片已写入：", target / "06_02_tool_calling.json")
+
+@@ md
+## 小结
+
+1. **工具调用要拆成三个指标**：选择准确率、参数正确率、联合准确率；只看一个会误判病情。
+2. **混淆矩阵用来看「错的方向」**：对角线之外成对出现的模式，才是可优化的系统性缺陷。
+3. **参数错优先用 schema 修**：枚举、正则、`ge/le` 校验能消掉大部分「抠错 ID」类问题，比调 prompt 稳。
+4. **规则路由是基线不是终点**：封闭工具集上它很强，工具一多、话术一散就崩；它的价值是给出「下限」。
+5. **样本量决定可信度**：12 条是教学规模，生产门禁至少 100 条并覆盖反例。
+
+## 练习
+
+1. 给 `route()` 增加「回滚 `rollback_deploy`」和「创建故障单 `create_incident`」两条规则，并说明为什么「故障」这个词会和 `create_incident` 抢匹配。
+2. 把 `args_contains` 的匹配从全局子串改成「按字段精确/前缀匹配」，重新计算参数正确率，解释数字为什么下降。
+3. 设计一个「该调工具但模型没调」的评测子集（3 条），并说明这类错误的用户感知为什么比参数错更差。

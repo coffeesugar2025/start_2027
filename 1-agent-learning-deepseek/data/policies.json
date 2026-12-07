@@ -1,0 +1,72 @@
+{
+  "roles": {
+    "customer_service": {
+      "description": "客服专员：可查订单/库存/知识库，可发起补发与改期",
+      "allow": [
+        "query_order",
+        "query_inventory",
+        "query_production",
+        "search_knowledge",
+        "create_reship",
+        "update_order_schedule",
+        "notify_customer"
+      ],
+      "deny": ["restart_service", "run_diagnostic", "rollback_deploy"]
+    },
+    "ops_oncall": {
+      "description": "值班运维：可查服务/告警、执行只读诊断、需审批才能重启",
+      "allow": [
+        "query_service",
+        "query_alerts",
+        "search_knowledge",
+        "run_diagnostic",
+        "query_order",
+        "query_inventory"
+      ],
+      "deny": ["write_back_erp", "refund_order"]
+    },
+    "ops_admin": {
+      "description": "运维主管：可重启服务、回滚发布（需第二人审批）",
+      "allow": [
+        "query_service",
+        "query_alerts",
+        "search_knowledge",
+        "run_diagnostic",
+        "restart_service",
+        "rollback_deploy",
+        "create_incident",
+        "page_oncall"
+      ],
+      "deny": ["refund_order"]
+    },
+    "finance_manager": {
+      "description": "财务经理：可审批退款、查看成本报表",
+      "allow": ["query_order", "refund_order", "search_knowledge", "query_cost"],
+      "deny": ["restart_service", "run_diagnostic"]
+    },
+    "auditor": {
+      "description": "审计：只读全部数据与审计日志",
+      "allow": ["query_order", "query_inventory", "query_production", "query_service", "query_alerts", "search_knowledge", "read_audit_log"],
+      "deny": ["refund_order", "restart_service", "write_back_erp", "create_reship"]
+    }
+  },
+  "users": [
+    {"user_id": "U-1001", "name": "林客服", "role": "customer_service", "tenant": "ecom"},
+    {"user_id": "U-2001", "name": "赵运维", "role": "ops_oncall", "tenant": "ecom"},
+    {"user_id": "U-2002", "name": "陈主管", "role": "ops_admin", "tenant": "ecom"},
+    {"user_id": "U-3001", "name": "王财务", "role": "finance_manager", "tenant": "ecom"},
+    {"user_id": "U-4001", "name": "审审计", "role": "auditor", "tenant": "ecom"}
+  ],
+  "approval_rules": {
+    "refund_order": [
+      {"max_amount": 5000, "approver_role": "customer_service"},
+      {"max_amount": 50000, "approver_role": "finance_manager"},
+      {"max_amount": null, "approver_role": "finance_manager", "second_approver_role": "ops_admin"}
+    ],
+    "restart_service": [{"service_tier": "P0", "approver_role": "ops_admin", "second_approver_role": "ops_admin"}],
+    "rollback_deploy": [{"approver_role": "ops_admin", "second_approver_role": "ops_admin"}],
+    "write_back_erp": [{"approver_role": "customer_service"}],
+    "create_reship": [{"approver_role": "customer_service"}]
+  },
+  "tenants": ["ecom", "ops"]
+}

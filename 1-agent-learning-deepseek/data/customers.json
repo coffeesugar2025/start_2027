@@ -1,0 +1,9 @@
+{
+  "customers": [
+    {"customer_id": "C1001", "name": "杭州云集贸易有限公司", "level": "S", "region": "华东", "industry": "工业自动化", "credit_limit": 500000, "tags": ["战略客户", "承诺达"]},
+    {"customer_id": "C1002", "name": "苏州精工自动化", "level": "S", "region": "华东", "industry": "装备制造", "credit_limit": 800000, "tags": ["战略客户"]},
+    {"customer_id": "C1003", "name": "宁波海辰电子", "level": "B", "region": "华东", "industry": "电子制造", "credit_limit": 50000, "tags": ["新客"]},
+    {"customer_id": "C1004", "name": "无锡华工装备", "level": "A", "region": "华东", "industry": "重型装备", "credit_limit": 300000, "tags": ["重点客户"]},
+    {"customer_id": "C1005", "name": "合肥智造科技", "level": "B", "region": "华中", "industry": "智能制造", "credit_limit": 80000, "tags": ["平台客户"]}
+  ]
+}

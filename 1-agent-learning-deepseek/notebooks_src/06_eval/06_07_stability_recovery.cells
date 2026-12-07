@@ -1,0 +1,324 @@
+@@ md
+# 06_07 稳定性与恢复：故障是常态，不是意外
+
+> 一个不注入故障的 Agent 评测，等于只测了晴天的高速公路。
+> 生产里工具会超时、模型会 500、下游会限流——真正的指标是**故障之后还能不能把任务做完**。
+
+本节注入三类故障，对比「无保护」与「重试 + 熔断 + 降级」两种编排：
+
+| 故障类型 | 注入方式 | 真实对应 |
+| --- | --- | --- |
+| 工具失败 | `TransientError`（30% 概率） | ERP 接口连接被重置、限流 |
+| 超时 | 调用 50ms，预算 20ms | 慢查询、模型响应慢 |
+| 模型异常 | `TransientError`（15% 概率） | 5xx、上下文超限、供应商抖动 |
+
+| 指标 | 公式 | 含义 |
+| --- | --- | --- |
+| 任务成功率 | `成功任务 / 总任务` | 任一步失败即整体失败 |
+| 恢复率 | `(重试救回 + 降级兜底) / 故障影响总数` | 保护手段**真正起作用**的比例 |
+| 重试放大 | `物理调用 / 逻辑调用` | 重试风暴的风向标，>1.6 要警惕 |
+| 快速失败占比 | `熔断拦截 / 逻辑调用` | 熔断是否在保护下游 |
+
+@@ code
+import json
+import random
+import time
+from collections import Counter
+
+from agent_learning.enterprise import CircuitBreaker, TransientError, retry_call, run_with_timeout
+from agent_learning.nb import banner, table
+
+banner("06_07 稳定性与恢复", "故障注入 → 恢复率 → 验收标准")
+STEPS = ("tool", "llm", "timeout")
+BASE_RATES = {"tool": 0.30, "llm": 0.15, "timeout": 0.20}
+
+@@ md
+## 1. 故障注入器
+
+关键是**确定性**：固定种子，任何人跑都得到同样的故障序列。否则「上次跑是 93%」就不可复现。
+
+超时用 `enterprise.run_with_timeout`（线程实现，Windows 上也能用），
+它返回 `{"ok", "value", "elapsed", "timed_out"}` 而**不抛异常**——所以要自己转成 `TransientError`，
+这样才能被 `retry_call` 的 `retry_on` 捕获。
+
+@@ code
+class FaultInjector:
+    """三类故障的确定性注入器。"""
+
+    def __init__(self, seed: int = 2024, rates: dict | None = None) -> None:
+        self.rng = random.Random(seed)
+        self.rates = dict(rates or BASE_RATES)
+        self.calls = Counter()
+        self.failures = Counter()
+
+    def call(self, kind: str) -> dict:
+        self.calls[kind] += 1
+        roll = self.rng.random()
+        if kind == "timeout":
+            slow = roll < self.rates["timeout"]
+            result = run_with_timeout(lambda: time.sleep(0.05) if slow else None, seconds=0.02)
+            if result["timed_out"]:
+                self.failures[kind] += 1
+                raise TransientError("工具超时（>20ms）")
+            return {"ok": True, "step": kind}
+        if roll < self.rates[kind]:
+            self.failures[kind] += 1
+            raise TransientError("erp-api 连接被重置" if kind == "tool" else "模型返回 500")
+        return {"ok": True, "step": kind}
+
+@@ md
+## 2. 无保护：任一步失败即全盘失败
+
+一个任务串行依赖三步（取证 → 生成 → 校验）。每步成功率是 `1 - 故障率`，
+所以任务成功率是三步的**乘积**：
+
+```text
+P(成功) = 0.70 × 0.85 × 0.80 = 0.476
+```
+
+这就是「每个环节都挺可靠，串起来就不行」的数学解释。40 个任务的实测值会围绕 0.48 小幅波动
+（固定种子，所以数字是确定的）。
+
+@@ code
+def run_pipeline(protected: bool, n: int = 40, seed: int = 2024, rates: dict | None = None) -> dict:
+    """跑 n 个任务。protected=True 时启用重试 + 熔断 + 降级。"""
+    faults = FaultInjector(seed, rates)
+    breakers = {k: CircuitBreaker(f"dep-{k}", failure_threshold=5, recovery_timeout=0.05) for k in STEPS}
+    stats = Counter()
+    faults_by_step = Counter()
+
+    def step(kind):
+        stats["logical_calls"] += 1
+        if not protected:
+            stats["physical_calls"] += 1
+            return faults.call(kind)
+        breaker = breakers[kind]
+        if breaker.state == "open":
+            stats["fast_fail"] += 1
+            raise TransientError(f"{kind} 熔断中")
+
+        def guarded():
+            stats["physical_calls"] += 1
+            return breaker.call(lambda: faults.call(kind))
+
+        value, attempts = retry_call(guarded, attempts=3, base_delay=0.001, max_delay=0.004)
+        if attempts > 1:
+            stats["saved_by_retry"] += 1
+        return value
+
+    for _ in range(n):
+        degraded = False
+        for kind in STEPS:
+            try:
+                step(kind)
+            except Exception:                      # noqa: BLE001
+                stats["step_failures"] += 1
+                faults_by_step[kind] += 1
+                if protected and kind in {"tool", "timeout"}:
+                    stats["saved_by_degrade"] += 1   # 读类步骤：降级用缓存兜底
+                    degraded = True
+                    continue
+                stats["aborted"] += 1
+                break
+        else:
+            stats["success"] += 1
+            stats["degraded_tasks"] += int(degraded)
+            continue
+        stats["failed"] += 1
+
+    return {"stats": stats, "by_step": faults_by_step, "faults": faults}
+
+
+plain = run_pipeline(protected=False)
+ps = plain["stats"]
+print(f"无保护：成功 {ps['success']}/{ps['success'] + ps['failed']} = "
+      f"{ps['success'] / (ps['success'] + ps['failed']):.3f}")
+print(f"注入失败 {sum(plain['faults'].failures.values())} 次，失败归因：{dict(plain['by_step'])}")
+print("理论值 0.70 × 0.85 × 0.80 = 0.476 —— 三个「各自还行」的环节串起来就只剩一半。")
+
+table(
+    [{"故障类型": k, "注入失败次数": plain["faults"].failures[k], "导致任务中断": plain["by_step"][k]}
+     for k in STEPS],
+    limit=3,
+)
+
+@@ md
+## 3. 保护后：重试 + 熔断 + 降级
+
+三层防护，各管一件事：
+
+| 手段 | 参数 | 解决什么 | 副作用 |
+| --- | --- | --- | --- |
+| **重试** | 3 次，退避 1ms→4ms | 瞬时抖动（连接重置、限流） | 放大调用量 |
+| **熔断** | 连续 5 次失败打开，50ms 后半开 | 下游持续故障时快速失败，别把线程耗死 | 打开期间正常请求也被拒 |
+| **降级** | 读类步骤失败后用缓存兜底 | 取证失败也能给出「部分可用」答案 | 答案新鲜度下降 |
+
+注意降级的**边界**：只有 `tool` / `timeout`（读类）可以降级，
+`llm` 失败没有缓存可兜——生成失败必须如实报错，否则就是「编一个答案」。
+
+@@ code
+guarded_run = run_pipeline(protected=True)
+gs = guarded_run["stats"]
+total = gs["success"] + gs["failed"]
+rescued = gs["saved_by_retry"] + gs["saved_by_degrade"]
+recovery = rescued / max(rescued + gs["aborted"], 1)
+amp = gs["physical_calls"] / gs["logical_calls"]
+
+print(f"保护后：成功 {gs['success']}/{total} = {gs['success'] / total:.3f}"
+      f"（其中降级任务 {gs['degraded_tasks']} 个）")
+print(f"故障影响 {rescued + gs['aborted']} 次 → 恢复率 {recovery:.1%}"
+      f"（重试救回 {gs['saved_by_retry']}，降级兜底 {gs['saved_by_degrade']}）")
+print(f"物理调用 {gs['physical_calls']} / 逻辑调用 {gs['logical_calls']} → 重试放大 {amp:.2f}x")
+print(f"熔断快速失败 {gs['fast_fail']} 次；失败归因：{dict(guarded_run['by_step'])}")
+
+@@ code
+from agent_learning.config import ARTIFACTS_DIR
+
+metrics = {
+    "success_unprotected": round(ps["success"] / (ps["success"] + ps["failed"]), 3),
+    "success_protected": round(gs["success"] / total, 3),
+    "success_no_degrade": round((gs["success"] - gs["degraded_tasks"]) / total, 3),
+    "recovery_rate": round(recovery, 3),
+    "retry_amplification": round(amp, 2),
+    "fast_fail_ratio": round(gs["fast_fail"] / max(gs["logical_calls"], 1), 3),
+    "degraded_tasks": gs["degraded_tasks"],
+}
+table(
+    [
+        {"编排": "无保护", "任务成功率": metrics["success_unprotected"], "降级任务": 0,
+         "重试放大": 1.0, "恢复率": 0.0},
+        {"编排": "重试+熔断+降级", "任务成功率": metrics["success_protected"],
+         "降级任务": metrics["degraded_tasks"],
+         "重试放大": metrics["retry_amplification"], "恢复率": metrics["recovery_rate"]},
+    ],
+    limit=2,
+)
+
+card = {"dimension": "稳定性", "metrics": metrics}
+target = ARTIFACTS_DIR / "eval" / "dashboard"
+target.mkdir(parents=True, exist_ok=True)
+(target / "06_07_stability.json").write_text(json.dumps(card, ensure_ascii=False, indent=2), encoding="utf-8")
+print("评测卡片已写入：", target / "06_07_stability.json")
+
+@@ md
+## 4. 熔断器到底在干什么
+
+`CircuitBreaker` 是三态机：
+
+```text
+closed ──(连续失败 ≥ N)──→ open ──(recovery_timeout 后)──→ half_open ──(探针成功)──→ closed
+                                                              └─(探针失败)──→ open
+```
+
+它的价值不是「修好下游」，而是**在下游已经坏掉时别再排队**：
+`open` 期间请求立刻失败（几十微秒），线程不会被 20s 超时占满，系统还能响应别的请求。
+这就是「快速失败（fail fast）」——比「全体卡死」好得多。
+
+@@ code
+breaker = CircuitBreaker("demo-dep", failure_threshold=3, recovery_timeout=0.03)
+timeline = []
+for i in range(14):
+    failing = i < 6                                   # 前 6 次下游故障，之后恢复
+    try:
+        breaker.call(lambda: (_ for _ in ()).throw(TransientError("dep 500")) if failing else {"ok": 1})
+        outcome = "ok"
+    except TransientError:
+        outcome = "err"
+    timeline.append(f"{i}:{outcome}/{breaker.state}")
+    time.sleep(0.03)
+
+print("调用轨迹（编号:结果/状态）：")
+print("  " + "  ".join(timeline))
+print(f"\n最终快照：{breaker.snapshot()}")
+print("读法：闭→开（连续失败）→ 到点放一个 half_open 探针 → 探针成功才回闭，失败则继续开。")
+
+@@ md
+## 5. 稳定性验收标准（写进发布门禁）
+
+| # | 指标 | 门禁 | 为什么是这条线 |
+| --- | --- | --- | --- |
+| 1 | 端到端成功率（含降级） | ≥ 0.95 | 低于此值用户会明显感知「时好时坏」 |
+| 2 | 无降级成功率 | ≥ 0.85 | 降级是兜底，不能变成常态 |
+| 3 | 恢复率 | ≥ 0.80 | 保护手段必须真的救回 4/5 的故障 |
+| 4 | 重试放大 | ≤ 1.60x | 超过说明故障太密，重试会压垮下游 |
+| 5 | 熔断快速失败占比 | ≤ 0.20 | 太高说明下游长期不可用，该停机而非硬扛 |
+
+> 这五条必须一起看：只看成功率，会被「全靠降级」骗过去；只看重试放大，又会漏掉真实的恢复能力。
+
+@@ code
+THRESHOLDS = {"success": 0.95, "no_degrade": 0.85, "recovery": 0.80,
+              "amplification": 1.60, "fast_fail_ratio": 0.20}
+
+
+def stability_gate(m: dict, thresholds: dict = THRESHOLDS):
+    """稳定性门禁：任一条不达标就抛 SystemExit（CI 直接红）。"""
+    checks = [
+        ("端到端成功率", m["success_protected"], thresholds["success"], ">="),
+        ("无降级成功率", m["success_no_degrade"], thresholds["no_degrade"], ">="),
+        ("恢复率", m["recovery_rate"], thresholds["recovery"], ">="),
+        ("重试放大", m["retry_amplification"], thresholds["amplification"], "<="),
+        ("快速失败占比", m["fast_fail_ratio"], thresholds["fast_fail_ratio"], "<="),
+    ]
+    rows, failed = [], []
+    for name, value, limit, op in checks:
+        ok = value >= limit if op == ">=" else value <= limit
+        rows.append({"指标": name, "实测": value, "门禁": f"{op} {limit}", "结论": "✅" if ok else "❌"})
+        if not ok:
+            failed.append(f"{name} 实测 {value} {op} {limit} 不满足")
+    table(rows, limit=5)
+    if failed:
+        raise SystemExit("稳定性门禁未通过：" + "；".join(failed))
+    return "✅ 稳定性门禁全部通过"
+
+
+try:
+    print(stability_gate(metrics))
+except SystemExit as exc:
+    print("❌", exc)
+
+@@ md
+### 门禁真的能拦住吗：把故障率翻倍试试
+
+上线前的故障率是 30%，但大促时下游限流、连接池打满，故障率可能翻倍到 65%。
+**门禁必须在「环境变差」时变红**，否则它只是装饰。
+
+@@ code
+spike = run_pipeline(protected=True, seed=7, rates={"tool": 0.65, "llm": 0.45, "timeout": 0.50})
+ss = spike["stats"]
+st = ss["success"] + ss["failed"]
+rescued_s = ss["saved_by_retry"] + ss["saved_by_degrade"]
+spike_metrics = {
+    "success_unprotected": None,
+    "success_protected": round(ss["success"] / st, 3),
+    "success_no_degrade": round((ss["success"] - ss["degraded_tasks"]) / st, 3),
+    "recovery_rate": round(rescued_s / max(rescued_s + ss["aborted"], 1), 3),
+    "retry_amplification": round(ss["physical_calls"] / max(ss["logical_calls"], 1), 2),
+    "fast_fail_ratio": round(ss["fast_fail"] / max(ss["logical_calls"], 1), 3),
+    "degraded_tasks": ss["degraded_tasks"],
+}
+print(f"故障率翻倍（tool 65% / llm 45% / timeout 50%）：")
+print(f"  成功率 {spike_metrics['success_protected']}｜无降级 {spike_metrics['success_no_degrade']}"
+      f"｜恢复率 {spike_metrics['recovery_rate']}｜放大 {spike_metrics['retry_amplification']}"
+      f"｜降级任务 {spike_metrics['degraded_tasks']}")
+
+try:
+    print(stability_gate(spike_metrics))
+except SystemExit as exc:
+    print("❌ 门禁按预期变红 →", exc)
+    print("→ 这说明当前的重试/降级策略只能扛住『正常水平的抖动』，扛不住容量不足。")
+    print("→ 正确动作不是加大重试，而是：限流（降到达率）+ 扩下游容量 + 读类请求走缓存。")
+
+@@ md
+## 小结
+
+1. **串联成功率是乘积**：0.70 × 0.85 × 0.80 = 0.476，三个「还行」的环节串起来就只剩一半。
+2. **保护要用组合拳**：重试处理抖动、熔断处理持续故障、降级处理取证失败，各管一段。
+3. **降级有边界**：读类步骤可降级（缓存兜底），生成类失败必须报错，否则就是编答案。
+4. **重试放大要盯着**：3 次重试在最坏情况下把调用量放大 3 倍，故障期反而会压垮下游。
+5. **门禁要在环境变差时变红**：故障率翻倍后成功率与快速失败占比同时恶化，说明瓶颈是容量而不是代码。
+
+## 练习
+
+1. 把 `retry_call` 的 attempts 从 3 改成 5，观察成功率、重试放大、恢复率怎么变，说明「重试次数不是越多越好」。
+2. 把降级范围从「读类」扩大到「全部步骤」，看成功率怎么变；再论证为什么生产环境不能这么做。
+3. 把熔断的 `failure_threshold` 从 5 改成 2，重跑两组实验，解释「熔断太敏感」的代价（正常请求被误伤）。

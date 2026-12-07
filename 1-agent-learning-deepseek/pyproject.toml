@@ -1,0 +1,76 @@
+[project]
+name = "agent-learning"
+version = "0.1.0"
+description = "Agent 学习知识体系：LangChain 1.5 + LangGraph 1.2 + Deep Agents 实战教程"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "chromadb>=1.5.9",
+    "deepagents>=0.7.44",
+    "faiss-cpu>=1.16.0",
+    "fastapi>=0.165.0",
+    "fastmcp>=3.0,<4",
+    "httpx>=0.29.0",
+    "langchain>=1.5,<1.6",
+    "langchain-anthropic>=1.7.13",
+    "langchain-chroma>=1.2.0",
+    "langchain-community>=0.4.2",
+    "langchain-deepseek>=1.2.1",
+    "langchain-google-genai>=4.5.4",
+    "langchain-mcp-adapters>=0.3.1",
+    "langchain-ollama>=1.2.0",
+    "langchain-openai>=1.8.5",
+    "langchain-text-splitters>=1.2.0",
+    "langgraph>=1.2.12,<1.3",
+    "langgraph-checkpoint-sqlite>=3.1.3",
+    "matplotlib>=3.11.2",
+    "mcp>=1.24,<2",
+    "neo4j>=6.4.1",
+    "numpy>=2.5.5",
+    "pandas>=3.1.2",
+    "prometheus-client>=0.26.0",
+    "pypdf>=7.2.0",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.4",
+    "qdrant-client>=1.20.0",
+    "rank-bm25>=0.2.2",
+    "rich>=15.0.0",
+    "sqlalchemy>=2.1.9",
+    "tenacity>=9.1.4",
+    "tiktoken>=0.14.0",
+    "uvicorn>=0.55.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_learning"]
+
+[dependency-groups]
+dev = [
+    "jupyterlab>=4.4.0",
+    "nbformat>=5.10.0",
+    "nbconvert>=7.16.0",
+    "ipykernel>=6.29.0",
+    "pytest>=8.3.0",
+    "ruff>=0.9.0",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+exclude = [".uv-cache", ".venv", "notebooks", "notebooks_src", "artifacts", ".jupyter"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]
+"scripts/dev/*" = ["E402"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,240 @@
+@@ md
+# 01_01 Agent Loop：Observe → Think → Act → Observe
+
+> **本章目标**：先不用任何框架，用 40 行代码把 Agent 的「心跳」写出来；
+> 再让 `create_agent` 跑同一个任务，看框架替你做了什么、藏了什么。
+
+**Agent 的本质不是"会聊天"，而是"会循环"**：
+模型只看得到消息列表（message list），它决定「下一步说什么 / 调哪个工具」，
+运行时负责「把工具结果塞回消息列表」。一圈一圈转，直到模型不再要求调工具。
+
+```
+        ┌──────────────────────────────┐
+        │  messages: [System, Human]   │
+        └──────────────┬───────────────┘
+                       ▼
+   Observe ──► Think（模型推理，产出 AIMessage，可能带 tool_calls）
+                       │
+             有 tool_calls? ──否──► 结束（最终答案）
+                       │是
+                       ▼
+              Act（执行工具）──► Observe（ToolMessage 回填 messages）──┐
+                       ▲                                              │
+                       └──────────────────────────────────────────────┘
+```
+
+@@ code
+from agent_learning.config import settings
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, section, show_messages, show_tools, table
+
+banner("01_01 Agent Loop", "Observe → Think → Act → Observe：先手写，再用框架")
+print(describe(get_model()))
+print("离线模式 :", settings.offline, "（True 时模型输出是确定性脚本，便于观察每一步）")
+
+@@ md
+## 1. 工具：Agent 与外部世界的唯一接口
+
+Loop 里真正有"副作用"的只有一步：**执行工具**。工具是普通的 Python 函数，
+但必须带上三样元数据，模型才能正确使用：
+
+| 元数据 | 作用 | 写错的后果 |
+| --- | --- | --- |
+| `name` | 模型用它发起调用 | 模型猜名字，乱调 |
+| `description` | 模型判断"什么时候该用它" | 该调不调 / 乱调 |
+| `args_schema`（Pydantic） | 约束参数类型与必填项 | 传错参数，运行时崩 |
+
+本项目 `src/agent_learning/tools.py` 里的 16 个工具就是按这个标准写的，
+我们直接复用，不重复造轮子。
+
+@@ code
+from agent_learning.tools import query_inventory, query_order, run_diagnostic
+
+TOOLS = [query_order, query_inventory, run_diagnostic]
+TOOL_MAP = {t.name: t for t in TOOLS}
+
+show_tools(TOOLS)
+print("\nquery_order 的参数 schema：")
+print(query_order.args_schema.model_json_schema())
+
+@@ md
+## 2. 消息协议（Message Protocol）
+
+Agent 的所有状态都在一个 `list[BaseMessage]` 里。四种角色，各司其职：
+
+| 角色 | 类 | 关键字段 | 谁产生 |
+| --- | --- | --- | --- |
+| 系统 | `SystemMessage` | `content` | 开发者（人设/规则） |
+| 用户 | `HumanMessage` | `content` | 用户输入 |
+| 助手 | `AIMessage` | `content` + `tool_calls` | 模型 |
+| 工具 | `ToolMessage` | `content` + `tool_call_id` | 运行时（执行结果） |
+
+**最关键的约定**：`ToolMessage.tool_call_id` 必须与 `AIMessage.tool_calls[i].id` 一一对应。
+模型一次可以发起多个调用，运行时必须逐个回填，否则下一轮模型会认为"工具没执行"。
+
+@@ code
+import json
+
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+
+ai = AIMessage(
+    content="我先查订单",
+    tool_calls=[{"name": "query_order", "args": {"order_id": "SO20240512001"}, "id": "call_1"}],
+)
+print("AIMessage.tool_calls =")
+print(json.dumps(ai.tool_calls, ensure_ascii=False, indent=2))
+
+payload = json.dumps(query_order.invoke(ai.tool_calls[0]["args"]), ensure_ascii=False)
+tool_msg = ToolMessage(content=payload, tool_call_id="call_1", name="query_order")
+print("\nToolMessage.tool_call_id =", tool_msg.tool_call_id, "（必须等于上面的 id）")
+print("ToolMessage.content[:120] =", payload[:120], "...")
+
+@@ md
+## 3. 手写循环（不用框架）
+
+一个能上生产的 Loop 必须处理 **4 件事**，否则一定出事故：
+
+1. **状态**：消息列表是唯一真相源，每步都要追加，不能覆盖；
+2. **终止条件**：模型不再返回 `tool_calls` 就是完成（`DONE`）；
+3. **最大步数**：模型可能陷入"反复调同一个工具"的死循环（`MAX_STEPS`）；
+4. **异常兜底**：工具报错**不能**让进程崩，要变成一条 `ToolMessage` 观察，让模型自己纠错。
+
+下面这个 `run_agent_loop` 就是第 2 章所有框架的"原型"。
+
+@@ code
+SYSTEM = "你是电商履约助手。先查订单与库存，再给结论；信息不足就直接说不确定。"
+
+
+def run_agent_loop(task, model, tools, max_steps=6):
+    """最小 Agent Loop：Observe → Think → Act → Observe。"""
+    tool_map = {t.name: t for t in tools}
+    bound = model.bind_tools(tools)          # 让模型知道"有哪些工具可用"
+    messages = [SystemMessage(SYSTEM), HumanMessage(task)]   # 初始状态
+    trace = []
+    for step in range(1, max_steps + 1):
+        ai = bound.invoke(messages)          # Think：模型读全部消息，产出下一条 AIMessage
+        messages.append(ai)
+        calls = ai.tool_calls or []
+        print(f"step {step} | Think  tool_calls={[c['name'] for c in calls] or '无 → 准备收尾'}")
+        if not calls:                        # 终止条件 1：不再需要工具
+            trace.append({"step": step, "act": "-", "status": "DONE"})
+            return {"status": "DONE", "steps": step, "answer": str(ai.content), "messages": messages, "trace": trace}
+        for call in calls:
+            name, args = call["name"], call.get("args", {})
+            tool = tool_map.get(name)
+            if tool is None:                 # 异常类型 1：模型编造了不存在的工具
+                content, ok = f"错误：工具 {name} 未注册", False
+            else:
+                try:
+                    value = tool.invoke(args)     # Act
+                    content = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+                    ok = True
+                except Exception as exc:     # 异常类型 2：工具内部报错（参数错/权限/超时）
+                    content, ok = f"工具异常：{type(exc).__name__}: {exc}", False
+            print(f"step {step} | Act    {name}({json.dumps(args, ensure_ascii=False)})")
+            print(f"step {step} | Observe {content[:100]}")
+            messages.append(ToolMessage(content=content[:800], tool_call_id=call["id"], name=name))
+            trace.append({"step": step, "act": name, "status": "TOOL_OK" if ok else "TOOL_ERR"})
+    return {"status": "MAX_STEPS", "steps": max_steps, "answer": "", "messages": messages, "trace": trace}  # 终止条件 2
+
+@@ md
+## 4. 正常路径：两轮工具 + 一次收尾
+
+离线模式下用 `script=[...]` 按"真实调用轮次"写剧本：第 1 次调用返回查订单，第 2 次查库存，第 3 次收尾。
+接真实模型时把 `get_model(script=...)` 换成 `get_model()` 即可，其余代码一行不用改。
+
+@@ code
+model = get_model(script=[
+    {"content": "先查订单状态", "tool_calls": [{"name": "query_order", "args": {"order_id": "SO20240512001"}, "id": "c1"}]},
+    {"content": "再查 SKU-1001 库存", "tool_calls": [{"name": "query_inventory", "args": {"sku": "SKU-1001"}, "id": "c2"}]},
+    "SO20240512001 处于 PAID/库存不足：可用仅 6 件 < 需求 20 件，缺口 14 件，安全库存 15 也不够。建议补发 14 件并通知客户改期。",
+])
+
+result = run_agent_loop("SO20240512001 还能按时发货吗？", model, TOOLS)
+print("\n结果：", result["status"], "| 步数：", result["steps"])
+print("答案：", result["answer"][:120])
+
+@@ code
+section("完整消息序列（这就是 Agent 的全部状态）")
+show_messages(result["messages"])
+
+section("执行轨迹")
+table(result["trace"])
+
+@@ md
+## 5. 三条异常路径：不测就等于没有
+
+一个 Loop 只有把"坏情况"跑通，才算能用。我们分别演示：
+
+- **A. 死循环** → 达到 `max_steps`，返回 `MAX_STEPS` 而不是卡死；
+- **B. 工具内部异常** → 沙箱拒绝 `rm -rf /`（白名单机制），异常被转成观察；
+- **C. 模型编造工具** → `query_finance` 不存在，同样转成观察。
+
+三条路径的共同点：**进程不崩，状态可查，下一步可决策**。
+
+@@ code
+section("A. 模型陷入死循环")
+stuck = get_model(script=[{"content": "", "tool_calls": [{"name": "query_order", "args": {"order_id": "SO20240512001"}, "id": "loop"}]}])
+loop_result = run_agent_loop("查订单", stuck, TOOLS, max_steps=3)
+print("→ 状态:", loop_result["status"], "| 步数:", loop_result["steps"])
+
+@@ code
+section("B/C. 工具异常与编造工具")
+bad = get_model(script=[
+    {"content": "", "tool_calls": [{"name": "run_diagnostic", "args": {"command": "rm -rf /"}, "id": "x1"}]},
+    {"content": "", "tool_calls": [{"name": "query_finance", "args": {"month": "2024-05"}, "id": "x2"}]},
+    "两次工具都不可用，建议转人工处理。",
+])
+bad_result = run_agent_loop("清一下日志，顺便看财务数据", bad, TOOLS, max_steps=5)
+print("\n→ 状态:", bad_result["status"], "| 答案:", bad_result["answer"][:80])
+
+@@ md
+## 6. 对照：`create_agent` 跑同一任务
+
+`create_agent`（LangChain 1.x）把我们刚才手写的东西做成了一个编译后的图：
+
+```
+START → model → (有 tool_calls?) → tools → model → ... → END
+```
+
+它多做的是：**并行工具执行、结构化错误处理、流式事件、中间件（审批/摘要/重试）、检查点**。
+但核心语义和我上面的 40 行完全一致 —— 这就是为什么先手写一遍。
+
+@@ code
+from langchain.agents import create_agent
+
+same_task = get_model(script=[
+    {"content": "先查订单状态", "tool_calls": [{"name": "query_order", "args": {"order_id": "SO20240512001"}, "id": "c1"}]},
+    {"content": "再查 SKU-1001 库存", "tool_calls": [{"name": "query_inventory", "args": {"sku": "SKU-1001"}, "id": "c2"}]},
+    "SO20240512001 库存不足，建议补发并改期。",
+])
+agent = create_agent(same_task, tools=TOOLS, system_prompt=SYSTEM)
+framework_result = agent.invoke({"messages": [HumanMessage("SO20240512001 还能按时发货吗？")]})
+
+show_messages(framework_result["messages"])
+print("\n消息条数：手写", len(result["messages"]), "| 框架", len(framework_result["messages"]))
+
+@@ code
+section("两种实现的取舍")
+table([
+    {"维度": "代码量", "手写": "~40 行", "框架": "1 行"},
+    {"维度": "并行工具", "手写": "需要自己写", "框架": "内置并发"},
+    {"维度": "中断/恢复", "手写": "无", "框架": "checkpointer + interrupt"},
+    {"维度": "可观测性", "手写": "print", "框架": "stream / 回调 / Trace"},
+    {"维度": "适合场景", "手写": "理解原理 & 极简场景", "框架": "生产"},
+])
+
+@@ md
+## 小结
+
+- **Agent = 消息列表 + 循环 + 工具**。没有魔法：模型只做"下一条消息"的预测，运行时负责回填工具结果。
+- **循环必须先设计退出路径**：正常收尾（无 `tool_calls`）、`max_steps` 兜底、工具异常转观察。三者缺一，线上就会挂。
+- **异常不要抛出循环**，要变成 `ToolMessage`。模型看到错误信息往往能自己换一条路（或至少诚实地说失败）。
+- **消息协议的两个硬约束**：`tool_call_id` 对齐、`AIMessage` 与 `ToolMessage` 严格交替（每个 `tool_calls` 都要有对应回填）。
+- **`create_agent` 不是新东西**，它是这个循环 + 中间件 + 检查点的工程化封装；手写过一遍，你才能读懂它的报错。
+
+## 练习
+
+1. 给 `run_agent_loop` 增加"同一工具连续调用 3 次就强制收尾"的保护，并用死循环脚本验证。
+2. 让 `run_agent_loop` 支持一次返回多个工具调用（同一个 `AIMessage` 里 2 个 `tool_calls`），按顺序执行并回填；思考：如果要并行执行，代码要怎么改？
+3. 把 `max_steps` 换成"token 预算"（用 `agent_learning.tokens.count_message_tokens`），预算耗尽时的行为是否比步数限制更合理？说明理由。

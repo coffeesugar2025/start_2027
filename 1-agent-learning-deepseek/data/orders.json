@@ -1,0 +1,119 @@
+{
+  "orders": [
+    {
+      "order_id": "SO20240512001",
+      "customer_id": "C1001",
+      "customer_name": "杭州云集贸易有限公司",
+      "channel": "天猫旗舰店",
+      "status": "PAID",
+      "exception_type": "库存不足",
+      "created_at": "2024-05-12T09:14:00+08:00",
+      "promised_delivery": "2024-05-15",
+      "amount": 12800.0,
+      "currency": "CNY",
+      "warehouse": "WH-SH-01",
+      "priority": "P1",
+      "lines": [
+        {"sku": "SKU-1001", "name": "工业级传感器 A1", "qty": 20, "unit_price": 640.0}
+      ],
+      "tags": ["大客户", "承诺达", "库存风险"]
+    },
+    {
+      "order_id": "SO20240512002",
+      "customer_id": "C1002",
+      "customer_name": "苏州精工自动化",
+      "channel": "企业直营",
+      "status": "SHIPPED",
+      "exception_type": "物流滞留",
+      "created_at": "2024-05-10T14:02:00+08:00",
+      "promised_delivery": "2024-05-13",
+      "amount": 3600.0,
+      "currency": "CNY",
+      "warehouse": "WH-SH-01",
+      "priority": "P0",
+      "lines": [
+        {"sku": "SKU-1002", "name": "控制器 B2", "qty": 5, "unit_price": 720.0}
+      ],
+      "shipping": {
+        "carrier": "顺丰",
+        "tracking_no": "SF1234567890",
+        "last_event": "2024-05-12T03:20:00+08:00 到达上海转运中心",
+        "stalled_hours": 52
+      },
+      "tags": ["P0客户", "承诺达"]
+    },
+    {
+      "order_id": "SO20240512003",
+      "customer_id": "C1003",
+      "customer_name": "宁波海辰电子",
+      "channel": "天猫旗舰店",
+      "status": "PENDING_PAYMENT",
+      "exception_type": "支付超时",
+      "created_at": "2024-05-12T20:30:00+08:00",
+      "promised_delivery": "2024-05-16",
+      "amount": 980.0,
+      "currency": "CNY",
+      "warehouse": "WH-SH-01",
+      "priority": "P3",
+      "lines": [{"sku": "SKU-1003", "name": "温控模块 C3", "qty": 1, "unit_price": 980.0}],
+      "tags": ["新客"]
+    },
+    {
+      "order_id": "SO20240512004",
+      "customer_id": "C1004",
+      "customer_name": "无锡华工装备",
+      "channel": "企业直营",
+      "status": "PARTIAL_REFUND",
+      "exception_type": "质量退货",
+      "created_at": "2024-04-28T10:00:00+08:00",
+      "promised_delivery": "2024-05-02",
+      "amount": 96000.0,
+      "currency": "CNY",
+      "warehouse": "WH-WX-02",
+      "priority": "P0",
+      "lines": [
+        {"sku": "SKU-1004", "name": "伺服电机 D4", "qty": 200, "unit_price": 480.0}
+      ],
+      "after_sales": {
+        "ticket": "AS20240509008",
+        "defect_rate": 0.07,
+        "returned_qty": 14,
+        "claim_amount": 6720.0
+      },
+      "tags": ["质量事故", "P0客户"]
+    },
+    {
+      "order_id": "SO20240512005",
+      "customer_id": "C1005",
+      "customer_name": "合肥智造科技",
+      "channel": "京东自营",
+      "status": "SIGNED",
+      "exception_type": "少发客诉",
+      "created_at": "2024-05-05T11:20:00+08:00",
+      "promised_delivery": "2024-05-08",
+      "amount": 2160.0,
+      "currency": "CNY",
+      "warehouse": "WH-SH-01",
+      "priority": "P2",
+      "lines": [{"sku": "SKU-1005", "name": "连接线束 E5", "qty": 3, "unit_price": 720.0}],
+      "complaint": {"ticket": "CS20240511003", "missing_qty": 1, "channel": "京东工单"},
+      "tags": ["平台客诉"]
+    },
+    {
+      "order_id": "SO20240512006",
+      "customer_id": "C1001",
+      "customer_name": "杭州云集贸易有限公司",
+      "channel": "企业直营",
+      "status": "ALLOCATED",
+      "exception_type": "生产延期",
+      "created_at": "2024-05-08T16:45:00+08:00",
+      "promised_delivery": "2024-05-14",
+      "amount": 5760.0,
+      "currency": "CNY",
+      "warehouse": "WH-SH-01",
+      "priority": "P1",
+      "lines": [{"sku": "SKU-1002", "name": "控制器 B2", "qty": 8, "unit_price": 720.0}],
+      "tags": ["承诺达", "生产风险"]
+    }
+  ]
+}

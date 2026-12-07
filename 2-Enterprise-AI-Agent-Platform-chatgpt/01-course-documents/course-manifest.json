@@ -1,0 +1,902 @@
+[
+  {
+    "course_id": 1,
+    "path": "Phase-01-Project-Foundation/001_enterprise-agent-platform-goals-and-architecture.md",
+    "bytes": 6382,
+    "sha256": "62da501da80abd1378f0a6f2af78c8e52419ab2d6cf3483b30807e691d381632"
+  },
+  {
+    "course_id": 2,
+    "path": "Phase-01-Project-Foundation/002_python-engineering-environment-and-dependency-management.md",
+    "bytes": 3605,
+    "sha256": "82e330070be2d27202995a0cea668b620ebada7ca353d76e13a208890f59ff71"
+  },
+  {
+    "course_id": 3,
+    "path": "Phase-01-Project-Foundation/003_project-structure-and-engineering-conventions.md",
+    "bytes": 3648,
+    "sha256": "1390bc97ac4f5370dbfac212592a99c07c9b3e33a0d65b40fdc9a4f07cc336ae"
+  },
+  {
+    "course_id": 4,
+    "path": "Phase-01-Project-Foundation/004_configuration-management-and-environment-isolation.md",
+    "bytes": 3671,
+    "sha256": "b87d63c79dd6948759a0c069e767b5895c1fce05fbcd89841e8c68d4196ec7fb"
+  },
+  {
+    "course_id": 5,
+    "path": "Phase-01-Project-Foundation/005_logging-system-and-application-lifecycle.md",
+    "bytes": 3817,
+    "sha256": "ecaae2da45872e0efc0d7d7ed55de68e661e7e50c55dc0ce90fc730278d04823"
+  },
+  {
+    "course_id": 6,
+    "path": "Phase-01-Project-Foundation/006_docker-compose-and-local-infrastructure.md",
+    "bytes": 3132,
+    "sha256": "02de1ec202ccceb9209eae539c9e52a06e6ad30b496c9a0b9688743916114ed6"
+  },
+  {
+    "course_id": 7,
+    "path": "Phase-01-Project-Foundation/007_sqlalchemy-async-data-access-foundation.md",
+    "bytes": 3318,
+    "sha256": "6b9258d864ed1aa65b0723a82756d19d2263868f52bccd48af607fb44ccca115"
+  },
+  {
+    "course_id": 8,
+    "path": "Phase-01-Project-Foundation/008_tenant-model-and-multi-tenant-foundation.md",
+    "bytes": 3859,
+    "sha256": "421119a1859e1b474f15a31cf3225e0f35a87df86294a7c6283893c3b560b370"
+  },
+  {
+    "course_id": 9,
+    "path": "Phase-01-Project-Foundation/009_pydantic-schema-and-data-validation.md",
+    "bytes": 2892,
+    "sha256": "75ea9cf956f05cfae95ad27478962060d5091d34a8645eb61a9df08b20728c35"
+  },
+  {
+    "course_id": 10,
+    "path": "Phase-01-Project-Foundation/010_repository-pattern-and-data-access-layer.md",
+    "bytes": 3373,
+    "sha256": "9b6189d4398f6398ba98991ffc3c44c6c2a0a4f7ac411965ef5d36ee6e70b1c7"
+  },
+  {
+    "course_id": 11,
+    "path": "Phase-01-Project-Foundation/011_service-layer-and-application-use-cases.md",
+    "bytes": 3093,
+    "sha256": "740acb3d909145c94e44e464b5d74940c54b6987fa94c5fe9e3b6c16a0b138fe"
+  },
+  {
+    "course_id": 12,
+    "path": "Phase-01-Project-Foundation/012_fastapi-api-and-dependency-injection.md",
+    "bytes": 3480,
+    "sha256": "c712a0613179f4be560c10e4108e9dff7e17e3401597fadd0846c451d5d72cfd"
+  },
+  {
+    "course_id": 13,
+    "path": "Phase-01-Project-Foundation/013_alembic-database-migrations.md",
+    "bytes": 2524,
+    "sha256": "ee703d5c45265132bc4eb6e9a204c769663ce106890af5fcbc160bedbeb8f735"
+  },
+  {
+    "course_id": 14,
+    "path": "Phase-01-Project-Foundation/014_pytest-testing-foundation-and-test-infrastructure.md",
+    "bytes": 3058,
+    "sha256": "ce8645064d3b346e0350b713fef783aa4ab217ebf98c435e35e958345870f77f"
+  },
+  {
+    "course_id": 15,
+    "path": "Phase-01-Project-Foundation/015_dockerization-documentation-and-foundation-acceptance.md",
+    "bytes": 3798,
+    "sha256": "60b5ac6346a2a0f49112ac9fa8fad71aa48dfda3f993b6d852d99c5e7b66f4b4"
+  },
+  {
+    "course_id": 16,
+    "path": "Phase-02-Agent-Registry-and-Runtime/016_agent-registry-runtime-overview.md",
+    "bytes": 3607,
+    "sha256": "2c29d8bca54f38f3894595fffaaafd1c939fb8430b57f0b0fea1c58b107f336e"
+  },
+  {
+    "course_id": 17,
+    "path": "Phase-02-Agent-Registry-and-Runtime/017_agent-definition-domain-model.md",
+    "bytes": 3602,
+    "sha256": "20c99364cb76f304b281249216ffa1e330dd0c99273527892abc0b17bd2febbc"
+  },
+  {
+    "course_id": 18,
+    "path": "Phase-02-Agent-Registry-and-Runtime/018_agent-versioning-and-immutable-snapshots.md",
+    "bytes": 2740,
+    "sha256": "d78f9ecc4738648070bdfde658ed34760b26606674a5047594aca4505f3dd5f7"
+  },
+  {
+    "course_id": 19,
+    "path": "Phase-02-Agent-Registry-and-Runtime/019_agent-registry-service-and-resolution.md",
+    "bytes": 2631,
+    "sha256": "5a492bdc0972f77e94fe0ff1ada8741e8d53f48929fbc5905044715e90a3f914"
+  },
+  {
+    "course_id": 20,
+    "path": "Phase-02-Agent-Registry-and-Runtime/020_agent-registry-api-and-application-service.md",
+    "bytes": 2782,
+    "sha256": "0353fd3b11175b2ac184ea976ab6e3b6cf2d9f9e5a7035fe6125da8ef8d5a63a"
+  },
+  {
+    "course_id": 21,
+    "path": "Phase-02-Agent-Registry-and-Runtime/021_task-management-domain-model.md",
+    "bytes": 2354,
+    "sha256": "1d20c462f347c56f368bde9ae4b9da3f246aa9fdb0e3fed0c48e97a5dd80a798"
+  },
+  {
+    "course_id": 22,
+    "path": "Phase-02-Agent-Registry-and-Runtime/022_task-execution-and-attempt-model.md",
+    "bytes": 2468,
+    "sha256": "5792a3dde939567c2dffab8a1b592901786bacb500bd8690b1f5ebd78d6286e2"
+  },
+  {
+    "course_id": 23,
+    "path": "Phase-02-Agent-Registry-and-Runtime/023_task-idempotency-and-concurrency-control.md",
+    "bytes": 2490,
+    "sha256": "5bd989c081006eb07736433f773ddee1732587fc8284cc464187a3669ce3dce8"
+  },
+  {
+    "course_id": 24,
+    "path": "Phase-02-Agent-Registry-and-Runtime/024_task-api-service-and-repository-integration.md",
+    "bytes": 3064,
+    "sha256": "7ddafe64e3d8c073b530ef2d130a5cf4f8863a201479766c7a7f0d33ec8aad79"
+  },
+  {
+    "course_id": 25,
+    "path": "Phase-02-Agent-Registry-and-Runtime/025_execution-management-and-lifecycle.md",
+    "bytes": 2515,
+    "sha256": "b6cc929082ad715407bb3cf0e5cbc9fcdbc8495c46dd8dd2c9608667834ae0fc"
+  },
+  {
+    "course_id": 26,
+    "path": "Phase-02-Agent-Registry-and-Runtime/026_worker-lease-and-execution-ownership.md",
+    "bytes": 2811,
+    "sha256": "57cd799b6378621e79df3c2d809df63432a004d30e3f39c9e4b6d8cf797a7e1d"
+  },
+  {
+    "course_id": 27,
+    "path": "Phase-02-Agent-Registry-and-Runtime/027_heartbeat-fencing-token-and-stale-worker-protection.md",
+    "bytes": 2880,
+    "sha256": "2c73b196e6bd74fc7801999c0302fcdb80f4ee2bc190424b0c73fbfac60fa099"
+  },
+  {
+    "course_id": 28,
+    "path": "Phase-02-Agent-Registry-and-Runtime/028_runtime-context-domain-model.md",
+    "bytes": 2898,
+    "sha256": "3239677fbfed8ce80f21512baf32b0d8da343ce5ce95aabacdb0a531a9d12c71"
+  },
+  {
+    "course_id": 29,
+    "path": "Phase-02-Agent-Registry-and-Runtime/029_runtime-context-builder-and-resource-management.md",
+    "bytes": 3192,
+    "sha256": "c9975558920d736e0abf7c264a88f1c5a85b1293e065dc8bf523bc2cd21b8d53"
+  },
+  {
+    "course_id": 30,
+    "path": "Phase-02-Agent-Registry-and-Runtime/030_runtime-context-snapshot-and-security-boundaries.md",
+    "bytes": 3260,
+    "sha256": "3c10173acc5e799fa8356482a325b84088d93d741c60b55fd58128507c50e6d9"
+  },
+  {
+    "course_id": 31,
+    "path": "Phase-02-Agent-Registry-and-Runtime/031_execution-engine-architecture.md",
+    "bytes": 5438,
+    "sha256": "365f8568b009901252ab0d5e646831934e8eec77a481c70b9519928c46a34d04"
+  },
+  {
+    "course_id": 32,
+    "path": "Phase-02-Agent-Registry-and-Runtime/032_langgraph-state-and-runtime-context-boundary.md",
+    "bytes": 5777,
+    "sha256": "d45b187854ef567cbc87ea547240d646bef05dff13113ed744fb49adc829e2b1"
+  },
+  {
+    "course_id": 33,
+    "path": "Phase-02-Agent-Registry-and-Runtime/033_tool-gateway-and-execution-authorization.md",
+    "bytes": 4933,
+    "sha256": "bc3d11907754420431ad27221cd6abec93252210ed858df8d81e99484fd5f7f3"
+  },
+  {
+    "course_id": 34,
+    "path": "Phase-02-Agent-Registry-and-Runtime/034_execution-events-and-streaming-adapter.md",
+    "bytes": 4929,
+    "sha256": "77c12d7561b30ac613099aee580f599ff2c9f687721fda17df99ff0aa2586568"
+  },
+  {
+    "course_id": 35,
+    "path": "Phase-02-Agent-Registry-and-Runtime/035_timeout-cancellation-and-error-classification.md",
+    "bytes": 5459,
+    "sha256": "2437618212d2950d8d147a903fb26be873be0b5e3d5d66ad362e96681d3627b7"
+  },
+  {
+    "course_id": 36,
+    "path": "Phase-02-Agent-Registry-and-Runtime/036_state-manager-checkpoint-and-recovery.md",
+    "bytes": 7586,
+    "sha256": "a3f8c856c23021aa69e86cb0b82b439195268647d671531822da363e63c59df0"
+  },
+  {
+    "course_id": 37,
+    "path": "Phase-02-Agent-Registry-and-Runtime/037_scheduler-architecture.md",
+    "bytes": 7074,
+    "sha256": "f89b1e9680a5025cd82d59708640b89470e08625bb5cfaed62a352c7c77180f1"
+  },
+  {
+    "course_id": 38,
+    "path": "Phase-02-Agent-Registry-and-Runtime/038_redis-streams-job-queue.md",
+    "bytes": 7549,
+    "sha256": "39a30d3d470dec599a87fcc4f7ef69ea2181875a9bf0db382a447acb72b077c1"
+  },
+  {
+    "course_id": 39,
+    "path": "Phase-02-Agent-Registry-and-Runtime/039_transactional-outbox-reliable-event-publishing.md",
+    "bytes": 8764,
+    "sha256": "ade8dabb7edfc1b79660931cd0e07417985bb415051714403cefa16980203eb1"
+  },
+  {
+    "course_id": 40,
+    "path": "Phase-02-Agent-Registry-and-Runtime/040_outbox-dispatcher-claim-publish-retry.md",
+    "bytes": 11086,
+    "sha256": "4f27932182d266912915189a831fbc395bfaa5b11d2a5b02db94b4731bda9e23"
+  },
+  {
+    "course_id": 41,
+    "path": "Phase-02-Agent-Registry-and-Runtime/041_worker-architecture-lease-heartbeat-fencing.md",
+    "bytes": 9102,
+    "sha256": "03cdda095f180af4843658058d3451c2348a478de4ff16238ac8f182dd8626fb"
+  },
+  {
+    "course_id": 42,
+    "path": "Phase-02-Agent-Registry-and-Runtime/042_scheduler-retry-dlq-recovery-audit-integration.md",
+    "bytes": 11474,
+    "sha256": "5ff5f5651279db5e5c063e48fb88b3e6188e29842c228c9a4e7ef1fe0e40237e"
+  },
+  {
+    "course_id": 43,
+    "path": "Phase-03-Tool-Platform-and-MCP/043_tool-platform-architecture-and-design.md",
+    "bytes": 6002,
+    "sha256": "7adf0ebe853a37781cbb6e3df7842437d7e803db2e0427378970879d0f07983b"
+  },
+  {
+    "course_id": 44,
+    "path": "Phase-03-Tool-Platform-and-MCP/044_tool-definition-and-schema-contracts.md",
+    "bytes": 6525,
+    "sha256": "fdf8f0343ba542961297fc7163693238cdfb0cc56295f25e423e4bb675a69c2a"
+  },
+  {
+    "course_id": 45,
+    "path": "Phase-03-Tool-Platform-and-MCP/045_tool-registry-resolution-and-version-management.md",
+    "bytes": 7455,
+    "sha256": "8b4ef0e303c950e21d03f02d6f12ab7f95d158b20b427859edec7944a5dfa714"
+  },
+  {
+    "course_id": 46,
+    "path": "Phase-03-Tool-Platform-and-MCP/046_tool-adapter.md",
+    "bytes": 7518,
+    "sha256": "373934bed86365ca79b47faa6ae4d12f983dcd0233bceb47aa50b836e67e826f"
+  },
+  {
+    "course_id": 47,
+    "path": "Phase-03-Tool-Platform-and-MCP/047_tool-gateway.md",
+    "bytes": 7733,
+    "sha256": "8d530d60f31472d95d03a6eeb2b5cd968277f346fe1760b101d37fe8d7907d31"
+  },
+  {
+    "course_id": 48,
+    "path": "Phase-03-Tool-Platform-and-MCP/048_tool-permission-policy-enforcement.md",
+    "bytes": 7578,
+    "sha256": "afc83fdc87fcb899ab3c6c0fdfdfdd49c3d13b67ed03ec0d48107d78ad1c94fe"
+  },
+  {
+    "course_id": 49,
+    "path": "Phase-03-Tool-Platform-and-MCP/049_mcp.md",
+    "bytes": 7554,
+    "sha256": "878b9136438f92f936b6de09d48f3eab11e5dcc2188e15561fe65776cbdfe97a"
+  },
+  {
+    "course_id": 50,
+    "path": "Phase-03-Tool-Platform-and-MCP/050_mcp-server.md",
+    "bytes": 7601,
+    "sha256": "38b7e3a05ca4499a962eca8ae93f2ca5a81808ac72bf2fdbba7a4320b7e7f4e5"
+  },
+  {
+    "course_id": 51,
+    "path": "Phase-03-Tool-Platform-and-MCP/051_mcp-client.md",
+    "bytes": 7587,
+    "sha256": "bbcc0f25df821350930e30046b2f78b40077a11da929d767b6f58bed6bd4dcb9"
+  },
+  {
+    "course_id": 52,
+    "path": "Phase-03-Tool-Platform-and-MCP/052_mcp-transport.md",
+    "bytes": 7480,
+    "sha256": "10d93a1b9c9e4269eac74e683a5c65040023c66fb37db56a23645cbc4457e87e"
+  },
+  {
+    "course_id": 53,
+    "path": "Phase-03-Tool-Platform-and-MCP/053_mcp.md",
+    "bytes": 7543,
+    "sha256": "376f7e1fec4f9072a4152f17f1e3b01430de9fc34d1b7619fc3351b59397bdb2"
+  },
+  {
+    "course_id": 54,
+    "path": "Phase-03-Tool-Platform-and-MCP/054_mcp-tool-platform.md",
+    "bytes": 7624,
+    "sha256": "50799e1bdf76d3f11bd4ffe2f6062ce0ad7fcfc72dd612b2e255dc6e8983992e"
+  },
+  {
+    "course_id": 55,
+    "path": "Phase-03-Tool-Platform-and-MCP/055_tool-platform-mcp.md",
+    "bytes": 7630,
+    "sha256": "a8852821a75bfc0ebb4d18c3a2260337421615205fcc18044a7ef6735a2ee794"
+  },
+  {
+    "course_id": 56,
+    "path": "Phase-04-RAG-Knowledge-Engineering/056_rag.md",
+    "bytes": 7651,
+    "sha256": "388a6bef087571185687dfadc67307215926b4f03e65c252247a7737482f937f"
+  },
+  {
+    "course_id": 57,
+    "path": "Phase-04-RAG-Knowledge-Engineering/057_knowledge-source.md",
+    "bytes": 7484,
+    "sha256": "bdd22c43c1507460aa76366849a592c5090a834e35a0b9bf02b8164ba61e0f88"
+  },
+  {
+    "course_id": 58,
+    "path": "Phase-04-RAG-Knowledge-Engineering/058_document-processing.md",
+    "bytes": 7512,
+    "sha256": "259ac3bc766c6119db03f8f3ef2f0b66c96b35ed026b82bf645cda6bfdcfe597"
+  },
+  {
+    "course_id": 59,
+    "path": "Phase-04-RAG-Knowledge-Engineering/059_course-059.md",
+    "bytes": 7598,
+    "sha256": "20cbe8cc3db23c781358f58b5d377f1ee6b0367467a1b5006953780b5ad19b2f"
+  },
+  {
+    "course_id": 60,
+    "path": "Phase-04-RAG-Knowledge-Engineering/060_chunking.md",
+    "bytes": 7588,
+    "sha256": "6bdd6c7144e09d8d44724824831196a173eee4a4d333bacb3cb80481e204e9de"
+  },
+  {
+    "course_id": 61,
+    "path": "Phase-04-RAG-Knowledge-Engineering/061_chunk-metadata.md",
+    "bytes": 7513,
+    "sha256": "3b821f6f1876e0ebdc4449c476c73d14a5feb8b0f41ec7524eb6e5153ef5723a"
+  },
+  {
+    "course_id": 62,
+    "path": "Phase-04-RAG-Knowledge-Engineering/062_embedding.md",
+    "bytes": 7559,
+    "sha256": "7279475cb49a3f5f1015c35a7f4376bc83ddd806e6abaad16f96f092db9629eb"
+  },
+  {
+    "course_id": 63,
+    "path": "Phase-04-RAG-Knowledge-Engineering/063_vector-database.md",
+    "bytes": 7475,
+    "sha256": "bd5b3ad1e41037861d951940ccc5efa75f16c009bcc80be6beedc2f3e471b3a7"
+  },
+  {
+    "course_id": 64,
+    "path": "Phase-04-RAG-Knowledge-Engineering/064_vector-search.md",
+    "bytes": 7457,
+    "sha256": "8d8e110c0968f5a70cad4a437bdb4db6381eb7acfdd8f977457e44c812fb4186"
+  },
+  {
+    "course_id": 65,
+    "path": "Phase-04-RAG-Knowledge-Engineering/065_keyword-search.md",
+    "bytes": 7417,
+    "sha256": "f8f0315323b826dd4e89449ff411c836f46f8231b0e540b24e8ae180a6351983"
+  },
+  {
+    "course_id": 66,
+    "path": "Phase-04-RAG-Knowledge-Engineering/066_hybrid-search.md",
+    "bytes": 7511,
+    "sha256": "5cfe4c295e75121d0861ee32bbb460bbdfac4107a05bcf95de7e3946f5a4112b"
+  },
+  {
+    "course_id": 67,
+    "path": "Phase-04-RAG-Knowledge-Engineering/067_reranking.md",
+    "bytes": 7434,
+    "sha256": "abba74c5bc3a660efe9075ac7715a210922febba714dd8641832a7a5158f2b6c"
+  },
+  {
+    "course_id": 68,
+    "path": "Phase-04-RAG-Knowledge-Engineering/068_query-understanding-query-rewrite.md",
+    "bytes": 7495,
+    "sha256": "f51f3dda2dfca117fbbdd405e40bb4e9b2651ae7cbb5d4c1f7c44d6154e8d735"
+  },
+  {
+    "course_id": 69,
+    "path": "Phase-04-RAG-Knowledge-Engineering/069_context-assembly-prompt-grounding.md",
+    "bytes": 7447,
+    "sha256": "129cc89de3ef4fdcc7e406cee8c6dd96ba98a7fdc83344e36fcd7182ce90019d"
+  },
+  {
+    "course_id": 70,
+    "path": "Phase-04-RAG-Knowledge-Engineering/070_rag-tenant-isolation.md",
+    "bytes": 7537,
+    "sha256": "354989b8c40df55d9a7d761069a3c4919f59292a8535525474949d291c7aaa58"
+  },
+  {
+    "course_id": 71,
+    "path": "Phase-04-RAG-Knowledge-Engineering/071_rag-evaluation.md",
+    "bytes": 7495,
+    "sha256": "c4e972102d6dcb4539316eea274a0b3a21d9fff964244cc06cf92ada2a3ea104"
+  },
+  {
+    "course_id": 72,
+    "path": "Phase-04-RAG-Knowledge-Engineering/072_knowledge-pipeline-rag.md",
+    "bytes": 7614,
+    "sha256": "8ffdb2ab5ced738a6bb4156d3ffb7651c4b56183cc22af5aa8ba1049b216b891"
+  },
+  {
+    "course_id": 73,
+    "path": "Phase-05-Memory-System/073_agent-memory.md",
+    "bytes": 7433,
+    "sha256": "fc36dff3b6be237a761a90d2552d3500a26684d18e5daa56a4621b71c64c8351"
+  },
+  {
+    "course_id": 74,
+    "path": "Phase-05-Memory-System/074_conversation-memory.md",
+    "bytes": 7478,
+    "sha256": "ee98666d239648b836cb3617290faab3b25279506745965b8c5207492b2e0605"
+  },
+  {
+    "course_id": 75,
+    "path": "Phase-05-Memory-System/075_memory-data-model.md",
+    "bytes": 7475,
+    "sha256": "a2d7068367aff9dc8869116cf7d26de19d55354dfd88d83542c18372f29a5948"
+  },
+  {
+    "course_id": 76,
+    "path": "Phase-05-Memory-System/076_long-term-memory.md",
+    "bytes": 7368,
+    "sha256": "cedfbb323d764d7bd18235367166845f5936ebdf2e0ec7a8e0abcd3fa703d8b9"
+  },
+  {
+    "course_id": 77,
+    "path": "Phase-05-Memory-System/077_memory-retrieval.md",
+    "bytes": 5998,
+    "sha256": "0d6bbdbeabe9b12b0afb61cf94e7a1401c816dce5bac5211ad8eab3d3a4c921e"
+  },
+  {
+    "course_id": 78,
+    "path": "Phase-05-Memory-System/078_memory-consolidation.md",
+    "bytes": 4700,
+    "sha256": "38dfd9dcb285ab3221189c33a9df8a05b387038d965f64d5e456223e57b34bae"
+  },
+  {
+    "course_id": 79,
+    "path": "Phase-05-Memory-System/079_memory-lifecycle.md",
+    "bytes": 4286,
+    "sha256": "ead198b3708a6bc31ef4bff91656848f0ec432455c9954fa9c5454aaf04cf472"
+  },
+  {
+    "course_id": 80,
+    "path": "Phase-05-Memory-System/080_memory-security-tenant-isolation.md",
+    "bytes": 3828,
+    "sha256": "ec670742d3b3d70f41a10917a0cec279bb849f24ed1a7f08e5906daaa2c8d7aa"
+  },
+  {
+    "course_id": 81,
+    "path": "Phase-05-Memory-System/081_memory-rag.md",
+    "bytes": 4673,
+    "sha256": "d0deb395d3424ea5ebc53fcadf3973edd35f0b270ca4f4dfc40949e11084f1ab"
+  },
+  {
+    "course_id": 82,
+    "path": "Phase-05-Memory-System/082_memory-langgraph-runtime.md",
+    "bytes": 4647,
+    "sha256": "6f4bf8620f1fc5355d6a001470e8a0efb09038348e87f4bc2c5232a048fa2b32"
+  },
+  {
+    "course_id": 83,
+    "path": "Phase-05-Memory-System/083_memory-evaluation.md",
+    "bytes": 5237,
+    "sha256": "4b17dca4c4c4244422be67aaf5ad14898e87857e73050f4a78d311785a47ddc5"
+  },
+  {
+    "course_id": 84,
+    "path": "Phase-06-Workflow-Multi-Agent/084_workflow-multi-agent.md",
+    "bytes": 4312,
+    "sha256": "490396736534e8c69e7da835c34fc9101fcc32f7d0a2b48144e616435fdd7146"
+  },
+  {
+    "course_id": 85,
+    "path": "Phase-06-Workflow-Multi-Agent/085_langgraph-stategraph.md",
+    "bytes": 3559,
+    "sha256": "e514d03609ca7a4745e525451a7687d8a7c9bb5cfff6cdc58b576bfa9ef2a7c6"
+  },
+  {
+    "course_id": 86,
+    "path": "Phase-06-Workflow-Multi-Agent/086_conditional-routing.md",
+    "bytes": 3253,
+    "sha256": "6c9ca69bb529c5c34b6c1f6c71dbd5896ff2b073b97d906f0684f0d0d7b7574f"
+  },
+  {
+    "course_id": 87,
+    "path": "Phase-06-Workflow-Multi-Agent/087_workflow-persistence-checkpoint.md",
+    "bytes": 3911,
+    "sha256": "754737104c007611d53c42651271482a56f8aae32e7a3074fddb052192e54661"
+  },
+  {
+    "course_id": 88,
+    "path": "Phase-06-Workflow-Multi-Agent/088_supervisor-agent.md",
+    "bytes": 4077,
+    "sha256": "7bad43c25b3281b912ac81f038db06d064672552d484ce660867849b3c890efd"
+  },
+  {
+    "course_id": 89,
+    "path": "Phase-06-Workflow-Multi-Agent/089_subagent.md",
+    "bytes": 3930,
+    "sha256": "f796b514b68ece442814b5e151667068a05176cc4da132d1272a87cc9f68e4f3"
+  },
+  {
+    "course_id": 90,
+    "path": "Phase-06-Workflow-Multi-Agent/090_agent-handoff.md",
+    "bytes": 5098,
+    "sha256": "c62766b529f0fb02dd290d7b7ed326a2368b94dec7c40e14c20f861ee60a90e7"
+  },
+  {
+    "course_id": 91,
+    "path": "Phase-06-Workflow-Multi-Agent/091_parallel-execution.md",
+    "bytes": 7046,
+    "sha256": "e37bd1f6e62592fccf1299abe0ae00a3bde6519a9c273ce9ca1a938de0eab403"
+  },
+  {
+    "course_id": 92,
+    "path": "Phase-06-Workflow-Multi-Agent/092_multi-agent-shared-state.md",
+    "bytes": 7083,
+    "sha256": "f90250f31985f3122806e2c0dc08c281d618140bad2b4f388e1995b7c7b711a8"
+  },
+  {
+    "course_id": 93,
+    "path": "Phase-06-Workflow-Multi-Agent/093_planning-task-decomposition.md",
+    "bytes": 7083,
+    "sha256": "908cc72228693d6f32e2017889a4653c7db8e232f7bc09d61a6e4b624b21de60"
+  },
+  {
+    "course_id": 94,
+    "path": "Phase-06-Workflow-Multi-Agent/094_workflow-retry-timeout-fault-isolation.md",
+    "bytes": 7030,
+    "sha256": "5fa6dfdcefbc5f627ecae42b769ac5b869e454b079fc5e26c50f3a34c68ab87b"
+  },
+  {
+    "course_id": 95,
+    "path": "Phase-06-Workflow-Multi-Agent/095_human-tool-agent.md",
+    "bytes": 7060,
+    "sha256": "1b71f1e62df9fa2b1d9e89d06a7b5bf43f740269a86d8e4f7740aafb736ab87f"
+  },
+  {
+    "course_id": 96,
+    "path": "Phase-06-Workflow-Multi-Agent/096_multi-agent-observability-trace.md",
+    "bytes": 7060,
+    "sha256": "b24bd0a3f48ab62aa5b1a2df05462ef12b7b073b350f933c7624085471175b5c"
+  },
+  {
+    "course_id": 97,
+    "path": "Phase-06-Workflow-Multi-Agent/097_multi-agent-evaluation.md",
+    "bytes": 7022,
+    "sha256": "cf643ae5506a1a9667b2fa00d8b577e55f799109ae628a160de525b4ba3c5ef8"
+  },
+  {
+    "course_id": 98,
+    "path": "Phase-06-Workflow-Multi-Agent/098_enterprise-incident-workflow.md",
+    "bytes": 7130,
+    "sha256": "1bbf2814e621f6670809c3328e7659127610c16159cc1229b2823609cad2dbc7"
+  },
+  {
+    "course_id": 99,
+    "path": "Phase-07-Human-in-the-loop/099_hitl.md",
+    "bytes": 6976,
+    "sha256": "bb8b7b6a359c69acb1b4253e3b7f95e7a104cfe8fa3935631dd5503d706196f5"
+  },
+  {
+    "course_id": 100,
+    "path": "Phase-07-Human-in-the-loop/100_interrupt-workflow.md",
+    "bytes": 6946,
+    "sha256": "5bf56eb99562d6e8458eae2d61f05ca05913d8b04df249872092189e45664357"
+  },
+  {
+    "course_id": 101,
+    "path": "Phase-07-Human-in-the-loop/101_approval-request-api.md",
+    "bytes": 7004,
+    "sha256": "b68417449360f02cbc7ff175fd6433928128f6eb8fe28706bad6630bf81ed72e"
+  },
+  {
+    "course_id": 102,
+    "path": "Phase-07-Human-in-the-loop/102_approval-policy.md",
+    "bytes": 6983,
+    "sha256": "82c27934f9ea3c7bc4179c8caaf549da42c3298f5c0cb335286c977eb6965ab2"
+  },
+  {
+    "course_id": 103,
+    "path": "Phase-07-Human-in-the-loop/103_resume.md",
+    "bytes": 7030,
+    "sha256": "b70675b0ed032aa4c4e78c57f523086fcfe66d318a58813adaa2796b17f468a3"
+  },
+  {
+    "course_id": 104,
+    "path": "Phase-07-Human-in-the-loop/104_human-override.md",
+    "bytes": 6996,
+    "sha256": "5b9706fd676cb5ba6dba5fe5627ebee0e675a725eaf092a9f4e4f6450e800c9b"
+  },
+  {
+    "course_id": 105,
+    "path": "Phase-07-Human-in-the-loop/105_hitl.md",
+    "bytes": 6983,
+    "sha256": "b65d7fd744d86dc7c11786453a23aa3cf2768942bc5a1deff6d89bdfaadb635e"
+  },
+  {
+    "course_id": 106,
+    "path": "Phase-07-Human-in-the-loop/106_hitl-langgraph-scheduler.md",
+    "bytes": 6989,
+    "sha256": "7751146df9b846ea0e597213d4f9cc5fdead1eb12e33d9a145efca2ea4e3471a"
+  },
+  {
+    "course_id": 107,
+    "path": "Phase-07-Human-in-the-loop/107_hitl.md",
+    "bytes": 6931,
+    "sha256": "dac7bbb19b075e45c22fc5370555b5688fbea57bc4477931ff67677b3f278e06"
+  },
+  {
+    "course_id": 108,
+    "path": "Phase-08-Security-Governance/108_agent-security.md",
+    "bytes": 6993,
+    "sha256": "d4b7b2e28dd5aaf786ca8c76b38ea6bc2a773f986c87f9faa1c7d86e30c75456"
+  },
+  {
+    "course_id": 109,
+    "path": "Phase-08-Security-Governance/109_authentication-identity-context.md",
+    "bytes": 7040,
+    "sha256": "a24c46e28fc1cebc1dc2d9f9f1c0b14fb25c51c4c433be170010442412baccaa"
+  },
+  {
+    "course_id": 110,
+    "path": "Phase-08-Security-Governance/110_rbac.md",
+    "bytes": 6966,
+    "sha256": "84277eca11e203abc9db971c9aec4a909e37b1a6986f7008b0dd6af3605f3777"
+  },
+  {
+    "course_id": 111,
+    "path": "Phase-08-Security-Governance/111_abac-policy-engine.md",
+    "bytes": 6930,
+    "sha256": "d549c33ed2f449032f1a965590eee0a6aebaaaddc3d88c2e8b02b820f768f6ed"
+  },
+  {
+    "course_id": 112,
+    "path": "Phase-08-Security-Governance/112_tenant-isolation.md",
+    "bytes": 6985,
+    "sha256": "6fd9a0daec788569c0f183b031a5cbcfba17d936f61e3420cf200514171401a8"
+  },
+  {
+    "course_id": 113,
+    "path": "Phase-08-Security-Governance/113_tool-agent.md",
+    "bytes": 6990,
+    "sha256": "e59c7cf9d07dcedc62fe1ab653a3d4ba1e01c1d058969334f54538a92598d7f9"
+  },
+  {
+    "course_id": 114,
+    "path": "Phase-08-Security-Governance/114_secret-management.md",
+    "bytes": 7008,
+    "sha256": "c438f56fd660efa02732d77e6956d3accbdc6195b41692d51a01aaaa6c911886"
+  },
+  {
+    "course_id": 115,
+    "path": "Phase-08-Security-Governance/115_prompt-injection.md",
+    "bytes": 7001,
+    "sha256": "2379b3711900c06a416be4e7007644c23636782affc879bcdeeba3e52f2cd4f0"
+  },
+  {
+    "course_id": 116,
+    "path": "Phase-08-Security-Governance/116_data-governance.md",
+    "bytes": 6989,
+    "sha256": "938a7821b8d156922425debb47882adc29e91336ab66d300623f47b1ea49d760"
+  },
+  {
+    "course_id": 117,
+    "path": "Phase-08-Security-Governance/117_audit-trail.md",
+    "bytes": 6982,
+    "sha256": "cbe1c119709a5d47e73e886343cc5f58bbafc9edaa9fb43c8c5194503224e521"
+  },
+  {
+    "course_id": 118,
+    "path": "Phase-08-Security-Governance/118_security-testing.md",
+    "bytes": 6987,
+    "sha256": "a3a238a17711ecd523c43a38163743b38ec38c6e7f51c04bc8dba6974035599c"
+  },
+  {
+    "course_id": 119,
+    "path": "Phase-09-Observability/119_observability.md",
+    "bytes": 6931,
+    "sha256": "314410f04a7b0028531de0e6bfd7c33ad2a432d4c39490a9608aa905765a706a"
+  },
+  {
+    "course_id": 120,
+    "path": "Phase-09-Observability/120_structured-logging-correlation.md",
+    "bytes": 6948,
+    "sha256": "7a449af2c86768baf19864c5b89dab9b83f04d4372e034f7ecd60c89249dd488"
+  },
+  {
+    "course_id": 121,
+    "path": "Phase-09-Observability/121_metrics-prometheus.md",
+    "bytes": 6997,
+    "sha256": "2482183089ff680bf401b21e02ad16e92cd76eb03b06f9e0df4e9174426e5d0c"
+  },
+  {
+    "course_id": 122,
+    "path": "Phase-09-Observability/122_distributed-tracing-opentelemetry.md",
+    "bytes": 6949,
+    "sha256": "e90d5e06cf9086e1d8c622441fe13a1afd557d6a591b403c3a37b3f567396deb"
+  },
+  {
+    "course_id": 123,
+    "path": "Phase-09-Observability/123_llm-agent-observability.md",
+    "bytes": 6997,
+    "sha256": "f853f04b438d0c07f0c0ceef93f599ceaa3f39db32786d179d0a0ed04dc64384"
+  },
+  {
+    "course_id": 124,
+    "path": "Phase-09-Observability/124_evaluation.md",
+    "bytes": 6974,
+    "sha256": "18078b040f5d68eeb5f0985262ba28cf49ad795967461b42c95d945a46263163"
+  },
+  {
+    "course_id": 125,
+    "path": "Phase-09-Observability/125_cost-latency-reliability-monitoring.md",
+    "bytes": 6966,
+    "sha256": "8db9fb41d813d6505ed472bae68d5164d8b3572b5a267b160b66f36f0cecc794"
+  },
+  {
+    "course_id": 126,
+    "path": "Phase-09-Observability/126_dashboard-alerting.md",
+    "bytes": 6981,
+    "sha256": "70688ce1efea03b696e7623448e4ce4e00fde1c5d1a0be501e321f3b759f2553"
+  },
+  {
+    "course_id": 127,
+    "path": "Phase-10-Production-Deployment/127_production-architecture.md",
+    "bytes": 7024,
+    "sha256": "ecac3a8696ef435aa97100acdd810f58636070106cfcc72d851be998478c6684"
+  },
+  {
+    "course_id": 128,
+    "path": "Phase-10-Production-Deployment/128_docker.md",
+    "bytes": 7002,
+    "sha256": "f7067fdba098475453a7de9579fc7cd5ce652e82e7c51608f92458d4180b119b"
+  },
+  {
+    "course_id": 129,
+    "path": "Phase-10-Production-Deployment/129_kubernetes-workload.md",
+    "bytes": 7005,
+    "sha256": "07f84e2257066b412f82e5f0104ffc6b0ac32f79810b3d86d3c270e1fac937c1"
+  },
+  {
+    "course_id": 130,
+    "path": "Phase-10-Production-Deployment/130_worker-scaling.md",
+    "bytes": 6983,
+    "sha256": "43b89f95e781e02681f080f615978f29b7f439868a1c4d2b3b4224cfa71ea3cf"
+  },
+  {
+    "course_id": 131,
+    "path": "Phase-10-Production-Deployment/131_ci-cd.md",
+    "bytes": 6974,
+    "sha256": "96eb250945fcb380d7ee252aba7bbcd88ee3c601f4eaa34c6dacca1efb464d2f"
+  },
+  {
+    "course_id": 132,
+    "path": "Phase-10-Production-Deployment/132_database-redis.md",
+    "bytes": 6971,
+    "sha256": "0b5eeb2f1f01ed2100a602a73ab6fbb9d35d35e7a34ff53d457bc31da47b8272"
+  },
+  {
+    "course_id": 133,
+    "path": "Phase-10-Production-Deployment/133_high-availability-disaster-recovery.md",
+    "bytes": 7042,
+    "sha256": "afb99d49c4bdf248e83b361711e9892508a3ace4b7dbdf70428446924ebd01a2"
+  },
+  {
+    "course_id": 134,
+    "path": "Phase-10-Production-Deployment/134_production-readiness-review.md",
+    "bytes": 7021,
+    "sha256": "f2a0b5353fec1f800deac10daddc4f1999f70e23092c6800997960216ab51817"
+  },
+  {
+    "course_id": 135,
+    "path": "Phase-11-Enterprise-Integration/135_enterprise-integration.md",
+    "bytes": 6962,
+    "sha256": "f27757b3574fc4ad8932aa5a3d4490039802224981b220f7e85a0846880a5557"
+  },
+  {
+    "course_id": 136,
+    "path": "Phase-11-Enterprise-Integration/136_enterprise-api.md",
+    "bytes": 6986,
+    "sha256": "4abe87aa89254659626d69b59f9620dd70669a870e032083b9df408da3710989"
+  },
+  {
+    "course_id": 137,
+    "path": "Phase-11-Enterprise-Integration/137_sso-oauth2.md",
+    "bytes": 6942,
+    "sha256": "70c40bf66594a69b7e9a5860d3f1ab3af4b5ea105c990dab3050069ae22aecd1"
+  },
+  {
+    "course_id": 138,
+    "path": "Phase-11-Enterprise-Integration/138_webhook.md",
+    "bytes": 6939,
+    "sha256": "0ea8db0c49f503718545ca2955ccf16b264dde99e3cc0978808d6db33be015cc"
+  },
+  {
+    "course_id": 139,
+    "path": "Phase-11-Enterprise-Integration/139_itsm-cmdb-monitoring.md",
+    "bytes": 7007,
+    "sha256": "9765b1c6c4e5ae4a98b98a1aa4cbe1943ac351ccc9fd9e5e430b5870ddb9e052"
+  },
+  {
+    "course_id": 140,
+    "path": "Phase-11-Enterprise-Integration/140_enterprise-messaging.md",
+    "bytes": 7014,
+    "sha256": "cf699197ca0609fa3ad13cf2e9ba7f70f898426b1dbbbcc684fdf84ee1709f7b"
+  },
+  {
+    "course_id": 141,
+    "path": "Phase-11-Enterprise-Integration/141_integration-governance.md",
+    "bytes": 7038,
+    "sha256": "3414b4056e03c69e728c2cfdd88043750a7c4502c31b0ddb7e1cf1c88120749d"
+  },
+  {
+    "course_id": 142,
+    "path": "Phase-12-Integrated-Project/142_course-142.md",
+    "bytes": 7022,
+    "sha256": "3894715c7186a6dcbc8d0e1d6b66c00971d391d34c3ae6382bff381c35aa166e"
+  },
+  {
+    "course_id": 143,
+    "path": "Phase-12-Integrated-Project/143_course-143.md",
+    "bytes": 7014,
+    "sha256": "a062360dcb4cea0c8d856fdb0b3f2e60917409016e933cc32d8a8e8d59304230"
+  },
+  {
+    "course_id": 144,
+    "path": "Phase-12-Integrated-Project/144_incident-intake-agent-task.md",
+    "bytes": 7030,
+    "sha256": "05e780a6047093730a0692e215dc44090d0663624b082d26bcb15b16a310216e"
+  },
+  {
+    "course_id": 145,
+    "path": "Phase-12-Integrated-Project/145_supervisor-agent.md",
+    "bytes": 7031,
+    "sha256": "64a326ab651432c123606e7cb7a97cee01798aaafd0b1e08eab295c75c6b0b9f"
+  },
+  {
+    "course_id": 146,
+    "path": "Phase-12-Integrated-Project/146_rag-memory-mcp.md",
+    "bytes": 7024,
+    "sha256": "0fdd3b0f6198f518a4cfcab606ce71fbffc3f1094f2b380a9a399de83adf6ce4"
+  },
+  {
+    "course_id": 147,
+    "path": "Phase-12-Integrated-Project/147_hitl.md",
+    "bytes": 7012,
+    "sha256": "331c284699b6d0c9d08fd02316ccd480a634d0a12b514da54b05cc043691d39e"
+  },
+  {
+    "course_id": 148,
+    "path": "Phase-12-Integrated-Project/148_audit-observability.md",
+    "bytes": 6979,
+    "sha256": "651170968546a48722292706180c5f5d76140db9d36f605fdc4d238a75399ab5"
+  },
+  {
+    "course_id": 149,
+    "path": "Phase-12-Integrated-Project/149_course-149.md",
+    "bytes": 7031,
+    "sha256": "1a727a03ff4219fabcef6ffb905092d560fefeb16ddbe41e1f3e9bb058297c15"
+  },
+  {
+    "course_id": 150,
+    "path": "Phase-12-Integrated-Project/150_course-150.md",
+    "bytes": 7016,
+    "sha256": "7c6b3e432321282ff2742b6c3b486be2db5fa471b77cbad16feb9f2454d960d4"
+  }
+]

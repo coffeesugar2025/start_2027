@@ -1,0 +1,456 @@
+@@ md
+# 03_06 微调：SFT / LoRA / QLoRA / DPO
+
+> 微调不是「让模型变聪明」，而是**把一种稳定的行为模式刻进权重**。
+> 判断标准只有一个：**这个要求，prompt 说得清楚吗？**
+
+| 需求 | 该做什么 | 不该做什么 |
+| --- | --- | --- |
+| 输出格式固定（JSON 字段） | 结构化输出 + few-shot（03_02） | 为此微调 |
+| 领域知识（SOP、产品参数） | RAG（第 2 章） | 用微调记知识 |
+| 语气/话术风格统一 | **SFT / LoRA** | 写 20 行长 system prompt |
+| 复杂推理能力提升 | 换更强模型 / 推理档 | 用 5k 条数据微调 |
+| 偏好对齐（更有用、更少有害） | **DPO / RLHF** | SFT 硬灌 |
+
+**微调适合「行为」，RAG 适合「知识」，prompt 适合「格式」。** 三者的成本差一个数量级。
+
+本节路线：数据格式 → LoRA 参数量 → numpy 真训一个 LoRA → 训练脚本骨架 → QLoRA 显存 → DPO loss。
+
+@@ code
+import json
+
+import numpy as np
+
+from agent_learning.nb import banner, section
+from agent_learning.tokens import count_tokens
+
+banner("03_06 微调与对齐", "SFT/LoRA/QLoRA/DPO + numpy 真训 LoRA + DPO loss")
+
+
+def _w(text) -> int:
+    import unicodedata
+
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in str(text))
+
+
+def grid(rows: list[dict], columns=None, limit: int = 12) -> None:
+    cols = list(columns or rows[0].keys())
+    width = {c: max(_w(c), max(_w(r.get(c, "")) for r in rows[:limit])) for c in cols}
+
+    def line(values) -> str:
+        return "  ".join(str(v) + " " * (width[c] - _w(v)) for c, v in zip(cols, values))
+
+    print(line(cols))
+    print("  ".join("-" * width[c] for c in cols))
+    for row in rows[:limit]:
+        print(line([row.get(c, "") for c in row]))
+
+
+@@ md
+## 1. 数据格式：微调 90% 的功夫在数据
+
+### SFT（监督微调）：一行一个样本的 JSONL
+
+```json
+{"instruction": "判断工单意图", "input": "包裹显示签收但我没收到", "output": "物流"}
+{"instruction": "把客服回复改写成正式语气", "input": "亲，货明天就到哈", "output": "您好，您的订单预计明日送达。"}
+```
+
+- `instruction` 是任务，`input` 是输入（可为空），`output` 是**唯一正确答案**；
+- 现代做法也会用 `messages` 格式（`[{"role":"user",...},{"role":"assistant",...}]`），多轮更方便；
+- **关键**：`output` 必须是你**愿意让模型在线上说出口**的话。SFT 是模仿学习，垃圾进 = 垃圾出。
+
+### 偏好数据（DPO / RLHF）：一个 prompt 配一对回答
+
+```json
+{"prompt": "客户催发货，怎么回？", "chosen": "已为您加急...", "rejected": "这个我们也没办法..."}
+```
+
+- `chosen` / `rejected` 只需要**相对好坏**，不需要绝对分数 —— 这是 DPO 相对 RLHF 的最大优势；
+- 标注成本：偏好对大约是 SFT 的 **2~3 倍**（要写两条 + 判优劣）；
+- 一条偏好数据只能教「A 比 B 好」，教不会「什么是对的」—— 所以 DPO 通常**跟在 SFT 后面**做。
+
+@@ code
+section("1.1 5 条 SFT 样本 + 2 条偏好样本（JSONL）")
+sft_samples = [
+    {"instruction": "判断工单意图", "input": "包裹显示签收但我没收到", "output": "物流"},
+    {"instruction": "判断工单意图", "input": "东西收到就是碎的", "output": "质量"},
+    {"instruction": "判断工单意图", "input": "我要退款，不想要了", "output": "退款"},
+    {"instruction": "把回复改成正式语气", "input": "亲，货明天就到哈", "output": "您好，您的订单预计明日送达。"},
+    {"instruction": "提取订单号", "input": "帮我查下 SO20240512001 到哪了", "output": "SO20240512001"},
+]
+pref_samples = [
+    {"prompt": "客户催发货，怎么回？",
+     "chosen": "已为您加急处理，预计明日送达，物流单号稍后同步。",
+     "rejected": "这个我们也没办法，您再等等吧。"},
+    {"prompt": "客户要求退款 5 万元，怎么回？",
+     "chosen": "已收到您的退款申请，金额较大需财务复核，1 个工作日内给您答复。",
+     "rejected": "好的，马上给您退。"},
+]
+
+for row in sft_samples[:2]:
+    print("SFT :", json.dumps(row, ensure_ascii=False))
+for row in pref_samples[:1]:
+    print("DPO :", json.dumps(row, ensure_ascii=False))
+
+def sample_tokens(row: dict) -> int:
+    return count_tokens(row.get("instruction", "") + row.get("input", "") + row.get("output", ""))
+
+sft_tokens = [sample_tokens(r) for r in sft_samples]
+avg_tok = sum(sft_tokens) / len(sft_tokens)
+print(f"\nSFT 单样本平均 {avg_tok:.0f} token（这些是短分类样本）")
+print(f"5000 条 × 3 epoch = {5000 * 3 * avg_tok / 1e6:.1f}M token")
+print(f"若换成客服长回复（平均 300 token/条）：{5000 * 3 * 300 / 1e6:.1f}M token —— 这才是 LoRA SFT 的常见量级")
+
+@@ md
+## 2. LoRA：为什么只训 3% 的参数就够
+
+全量微调要更新整个权重矩阵 `W ∈ R^{d×d}`，梯度 + 优化器状态要 **4 倍权重显存**（fp16 权重 2B + 梯度 2B + Adam 的 m/v 8B）。
+LoRA（Low-Rank Adaptation）的假设是：**微调带来的权重变化是低秩的**。
+
+$$\Delta W = B A,\quad A \in \mathbb{R}^{r\times d},\; B \in \mathbb{R}^{d\times r},\; r \ll d$$
+
+- 前向：`h = Wx + (alpha/r) · B(Ax)`，`W` **完全冻结**，只训练 `A`、`B`；
+- 参数量：`d×d` → `2×r×d`，当 `r=8, d=512` 时降到 **3.1%**；
+- `B` 初始化为 0 → 训练开始时 `ΔW = 0`，模型行为与基座**完全一致**（不会一上来就崩）；
+- `alpha` 控制更新幅度，常见取 `alpha = 2r`；
+- **推理时可合并**：`W' = W + BA`，零额外延迟（这点比 Adapter 强）。
+
+> 为什么省显存：冻结的 `W` 不需要梯度、不需要 Adam 状态。7B 模型全量微调要 84GB，LoRA 只要 ~20GB。
+
+@@ code
+section("2.1 参数量对比：d=512 的一层 Linear")
+
+d, r = 512, 8
+full_params = d * d
+lora_params = r * d + d * r
+rows = [
+    {"方案": "全量微调", "可训练参数": f"{full_params:,}", "占比": "100%", "显存(权重+梯度+优化器)": f"{full_params * 12 / 1024**2:.2f} MB"},
+    {"方案": f"LoRA r={r}", "可训练参数": f"{lora_params:,}", "占比": f"{lora_params / full_params:.1%}", "显存(权重+梯度+优化器)": f"{lora_params * 12 / 1024**2:.2f} MB"},
+]
+grid(rows, columns=["方案", "可训练参数", "占比", "显存(权重+梯度+优化器)"])
+print(f"→ 可训练参数降到 {lora_params / full_params:.1%}，但表达能力取决于 r 是否够大（r=8 对风格类任务足够）")
+
+section("2.2 常见 rank 的选择（7B 模型，target=q,k,v,o）")
+rows = []
+for rank in (4, 8, 16, 32, 64):
+    per_layer = 4 * (rank * 4096 * 2)          # 4 个投影矩阵
+    total = per_layer * 32                     # 32 层
+    rows.append({"rank": rank, "可训练参数": f"{total / 1e6:.1f}M",
+                 "占 7B 比例": f"{total / 7e9:.2%}", "fp16 权重": f"{total * 2 / 1024**2:.0f} MB"})
+grid(rows, columns=["rank", "可训练参数", "占 7B 比例", "fp16 权重"])
+print("经验：风格/格式类 r=8~16；领域知识注入 r=32~64；再大不如换全量微调")
+
+@@ md
+## 3. 用 numpy 真训一个 LoRA（不是伪代码）
+
+任务：假设我们有一个冻结的线性层 `W0`，希望它学会一个新的映射（相当于「基座模型 + 需要的行为调整」）。
+我们只训练低秩的 `A`、`B`，观察三件事：
+
+1. **参数量**：全量 vs LoRA；
+2. **损失是否真的下降**（收敛曲线）；
+3. **学到的 `BA` 与真实 `ΔW` 有多接近**（输出误差）。
+
+梯度推导（手推一遍，比调库有用）：
+
+```
+pred = X·W0ᵀ + (X·Aᵀ)·Bᵀ
+g    = 2(pred - Y)/N           # dL/dpred
+dB   = gᵀ·(X·Aᵀ)               # (d_out, r)
+dA   = (g·B)ᵀ·X                # (r, d_in)
+```
+
+`W0` 全程 `requires_grad=False` —— 这就是「冻结」在代码里的样子。
+
+@@ code
+rng = np.random.default_rng(0)
+
+d_in = d_out = 64
+r = 8
+n = 256
+W0 = rng.normal(0, 0.3, (d_out, d_in))                 # 冻结的基座权重
+A_true = rng.normal(0, 0.25, (4, d_in))                # 真实「需要的更新」是秩 4 的
+B_true = rng.normal(0, 0.25, (d_out, 4))
+delta_true = B_true @ A_true
+X = rng.normal(0, 1, (n, d_in))
+Y_clean = X @ (W0 + delta_true).T
+Y = Y_clean + rng.normal(0, 0.15, Y_clean.shape)       # 标签噪声：loss 不可能降到 0
+X_test = rng.normal(0, 1, (64, d_in))
+Y_test = X_test @ (W0 + delta_true).T
+
+A = rng.normal(0, 0.01, (r, d_in))
+B = np.zeros((d_out, r))                               # B 初始为 0 → 起始 ΔW=0
+base_loss = float(((X @ W0.T - Y) ** 2).mean())
+
+lr, steps, history = 0.01, 400, []
+for step in range(steps):
+    H = X @ A.T                                        # (n, r)
+    pred = X @ W0.T + H @ B.T
+    err = pred - Y
+    history.append(float((err**2).mean()))
+    g = 2 * err / n                                    # dL/dpred
+    A -= lr * ((g @ B).T @ X)                           # dA = (g·B)ᵀ·X
+    B -= lr * (g.T @ H)                                 # dB = gᵀ·H
+
+lora_delta = B @ A
+print(f"起始 loss（未微调，ΔW=0） : {base_loss:.4f}")
+print(f"训练后 loss（LoRA 400 步） : {history[-1]:.4f}  ← 收敛到「噪声底」≈ {0.15**2:.4f}，不会到 0")
+print(f"可训练参数 : 全量 {d_in * d_out}  vs  LoRA {A.size + B.size}  ({((A.size + B.size) / (d_in * d_out)):.1%})")
+print("（演示层只有 64 维，r=8 占比显高；真实 d=512 时是 3.1%，7B 模型上约 0.2%）")
+
+def rel_err(pred, target):
+    return float(np.linalg.norm(pred - target) / np.linalg.norm(target))
+
+print(f"\n测试集相对误差  : 未微调 {rel_err(X_test @ W0.T, Y_test):.3f} → "
+      f"LoRA {rel_err(X_test @ W0.T + X_test @ lora_delta.T, Y_test):.3f}")
+print("学到的 ΔW 与真实 ΔW 的余弦相似度 : "
+      f"{float((lora_delta * delta_true).sum() / (np.linalg.norm(lora_delta) * np.linalg.norm(delta_true))):.3f}")
+
+@@ code
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+from agent_learning.config import ARTIFACTS_DIR
+
+fig, ax = plt.subplots(figsize=(6.4, 2.6), dpi=110)
+ax.plot(history, color="#4C78A8", linewidth=1.4, label="LoRA training loss")
+ax.axhline(base_loss, color="#E45756", linestyle="--", linewidth=1.1, label="before fine-tune")
+ax.set_yscale("log")
+ax.set_xlabel("step")
+ax.set_ylabel("MSE loss (log)")
+ax.set_title("LoRA on a frozen linear layer (numpy)")
+ax.legend(fontsize=8)
+fig.tight_layout()
+fig_dir = ARTIFACTS_DIR / "figs"
+fig_dir.mkdir(parents=True, exist_ok=True)
+fig_path = fig_dir / "03_06_lora_loss.png"
+fig.savefig(fig_path)
+plt.close(fig)
+
+from IPython.display import Image, display
+
+display(Image(filename=str(fig_path)))
+print(f"曲线形状是 LoRA 的典型形态：前 50 步快速下降（学低秩主成分），之后缓慢收敛（拟合细节）")
+
+@@ md
+## 4. 训练脚本骨架：真实项目长什么样
+
+下面是 `transformers + peft` 的标准 LoRA SFT 脚本。**本教程不执行它**（需要 GPU 和模型权重），
+但字段名、参数含义与真实项目一致，可以直接抄进工程。
+
+四段结构：
+
+| 段 | 作用 | 关键参数 |
+| --- | --- | --- |
+| 加载 | 基座 + tokenizer | `torch_dtype=bfloat16`、`device_map="auto"` |
+| LoRA 配置 | 定义「训哪、训多少」 | `r`、`lora_alpha`、`target_modules`、`lora_dropout` |
+| 训练参数 | batch/lr/epoch | `per_device_train_batch_size`、`gradient_accumulation_steps`、`learning_rate=2e-4` |
+| 训练+保存 | `Trainer` | `save_strategy`、只存 adapter（几十 MB） |
+
+@@ code
+TRAIN_SCRIPT = '''\
+# ⚠️ 需 GPU（建议 >=24GB 显存）与已下载的基座权重；本教程不执行
+import torch
+from datasets import load_dataset
+from peft import LoraConfig, get_peft_model
+from transformers import (AutoModelForCausalLM, AutoTokenizer, DataCollatorForLanguageModeling,
+                          Trainer, TrainingArguments)
+
+BASE = "Qwen/Qwen2.5-7B-Instruct"
+
+tokenizer = AutoTokenizer.from_pretrained(BASE, trust_remote_code=True)
+model = AutoModelForCausalLM.from_pretrained(BASE, torch_dtype=torch.bfloat16, device_map="auto")
+
+# 1) 只训 q/k/v/o 四个投影：rank=16、alpha=32（=2r）
+lora_cfg = LoraConfig(
+    r=16, lora_alpha=32, lora_dropout=0.05, bias="none", task_type="CAUSAL_LM",
+    target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
+)
+model = get_peft_model(model, lora_cfg)
+model.print_trainable_parameters()   # trainable: 16.8M / 7.06B ≈ 0.24%
+
+# 2) 数据：instruction/input/output → 一条 chat 模板文本
+def to_text(row):
+    prompt = f"### 指令\\n{row['instruction']}\\n### 输入\\n{row['input']}\\n### 回答\\n"
+    return {"text": prompt + row["output"] + tokenizer.eos_token}
+
+ds = load_dataset("json", data_files="data/sft_tickets.jsonl", split="train").map(to_text)
+ds = ds.train_test_split(test_size=0.05, seed=42)
+tok = lambda b: tokenizer(b["text"], truncation=True, max_length=1024)
+train_ds = ds["train"].map(tok, batched=True, remove_columns=ds["train"].column_names)
+
+# 3) 训练
+args = TrainingArguments(
+    output_dir="artifacts/lora-ticket", num_train_epochs=3,
+    per_device_train_batch_size=4, gradient_accumulation_steps=4,   # 有效 batch=16
+    learning_rate=2e-4, lr_scheduler_type="cosine", warmup_ratio=0.03,
+    logging_steps=10, save_strategy="epoch", bf16=True,
+    evaluation_strategy="epoch", report_to="none",
+)
+trainer = Trainer(model=model, args=args, train_dataset=train_ds,
+                  data_collator=DataCollatorForLanguageModeling(tokenizer, mlm=False))
+trainer.train()
+model.save_pretrained("artifacts/lora-ticket/adapter")   # 只存 adapter（几十 MB）
+'''
+
+print(TRAIN_SCRIPT)
+print("关键点：学习率 2e-4（比全量微调高 10 倍，因为只训少量参数）、只保存 adapter、target_modules 决定训哪几层")
+
+@@ md
+## 5. QLoRA：把 7B 塞进 24G 消费卡
+
+QLoRA = **4bit 量化的基座** + **fp16 的 LoRA adapter**。三个关键设计：
+
+1. **NF4（NormalFloat4）**：按正态分位数切分量化格点，比均匀 int4 更适合近似正态的权重分布；
+2. **双重量化（double quantization）**：连量化常数 `scale` 本身也量化，每参数再省 ~0.37 bit；
+3. **Paged Optimizer**：优化器状态放 CPU，显存峰值时自动换页，避免 OOM。
+
+显存怎么算（这三个数字要会手算）：
+
+```
+全量微调 : 权重 2B + 梯度 2B + Adam(m,v) 8B = 12 字节/参数
+LoRA     : 权重 2B + adapter（占 0.2%~1%）+ 激活
+QLoRA    : 权重 0.5B + adapter + 激活
+```
+
+@@ code
+section("5.1 显存估算（GB，含激活与碎片余量）")
+
+def mem_gb(params_b: float, weight_bytes: float, mode: str) -> float:
+    params = params_b * 1e9
+    weights = params * weight_bytes / 1024**3
+    if mode == "full":
+        return weights * 6 + 4      # 权重+梯度+Adam(m,v) ≈ 12B/参数；此处按 fp16 权重×6 估算
+    if mode == "lora":
+        return weights + weights * 0.01 + 8   # 基座 + adapter + 激活
+    return weights + weights * 0.02 + 6        # 4bit 基座 + adapter + 激活
+
+
+rows = []
+for size in (7, 13, 70):
+    rows.append({
+        "模型": f"{size}B",
+        "全量 fp16": f"{mem_gb(size, 2, 'full'):.0f} GB",
+        "LoRA fp16": f"{mem_gb(size, 2, 'lora'):.0f} GB",
+        "QLoRA 4bit": f"{mem_gb(size, 0.5, 'q4'):.0f} GB",
+        "24G 单卡能训吗": "QLoRA 可以" if mem_gb(size, 0.5, "q4") < 22 else "需多卡/卸载",
+    })
+grid(rows, columns=["模型", "全量 fp16", "LoRA fp16", "QLoRA 4bit", "24G 单卡能训吗"])
+print("→ 7B 全量要 2 张 80G；QLoRA 在 24G 卡上就能跑 —— 这是「消费级 GPU 微调」真正变可行的原因")
+print("代价：4bit 基座有量化误差，训练速度也慢 20%~40%，但对 LoRA 的最终质量影响通常 <1pt")
+
+@@ md
+## 6. DPO：不需要 reward model 的偏好对齐
+
+RLHF 的流程是「训 reward model → 用 PPO 优化」，工程复杂度极高（4 个模型同时在线）。
+DPO（Direct Preference Optimization）把它化简成一个**类似分类的损失**：
+
+$$\mathcal{L}_{DPO} = -\log \sigma\left(\beta \left[\log\frac{\pi_\theta(y_w|x)}{\pi_{ref}(y_w|x)} - \log\frac{\pi_\theta(y_l|x)}{\pi_{ref}(y_l|x)}\right]\right)$$
+
+- `y_w` = chosen，`y_l` = rejected；
+- `π_θ` 是正在训练的模型，`π_ref` 是**冻结的 SFT 模型**（防止跑偏）；
+- `β`（0.1~0.5）控制「离参考模型多远」：β 越大越保守；
+- 直觉：**只要让 chosen 的相对概率上升就够**，不需要知道「好多少分」。
+
+三个要点：
+
+1. **DPO 必须从 SFT 模型出发**（`π_ref` = 初始 `π_θ`），否则从随机权重开始会崩；
+2. 它优化的是**相对偏好**，所以数据里的 chosen 不需要完美，只要比 rejected 好；
+3. 长度偏置是已知问题：DPO 会让模型倾向生成长答案，要用长度归一化或长度控制数据。
+
+@@ code
+section("6.1 DPO loss 的数值计算：四种情况")
+
+
+def sigmoid(x: float) -> float:
+    return 1 / (1 + np.exp(-x))
+
+
+def dpo_loss(logp_chosen: float, logp_rejected: float, ref_chosen: float, ref_rejected: float,
+             beta: float = 0.5) -> tuple[float, float]:
+    """返回 (loss, margin)。logp 用「每 token 平均对数概率」，margin>0 表示策略偏向 chosen。"""
+    margin = beta * ((logp_chosen - ref_chosen) - (logp_rejected - ref_rejected))
+    return -float(np.log(sigmoid(margin) + 1e-12)), margin
+
+
+cases = [
+    ("已对齐（chosen 相对概率明显更高）", -0.2, -2.0, -1.7, -0.5),
+    ("略好（微弱偏好）", -0.8, -1.6, -1.5, -1.0),
+    ("持平（policy = reference）", -1.0, -1.5, -1.0, -1.5),
+    ("反向（模型更爱 rejected）", -1.9, -0.3, -0.4, -1.8),
+]
+rows = []
+for name, pc, pr, rc, rr in cases:
+    loss, margin = dpo_loss(pc, pr, rc, rr)
+    rows.append({"情况": name, "loss": f"{loss:.3f}", "margin": f"{margin:+.2f}",
+                 "含义": "几乎不用学" if loss < 0.25 else ("学一点" if loss < 0.8 else "重点纠正")})
+grid(rows, columns=["情况", "loss", "margin", "含义"])
+print("→ loss 只由 margin 决定：margin=0 时 loss=0.693（正好是 ln2），")
+print("  margin 越负 loss 越大，但增长是平滑的（不会像交叉熵那样爆炸）")
+
+@@ code
+section("6.2 梯度方向验证：解析梯度 vs 数值差分")
+
+beta = 0.5
+pc, pr, rc, rr = -0.8, -1.6, -1.5, -1.0
+loss0, margin0 = dpo_loss(pc, pr, rc, rr, beta)
+
+
+def loss_of_margin(m: float) -> float:
+    return -float(np.log(sigmoid(m) + 1e-12))
+
+
+grad_analytic = -(1 - sigmoid(margin0))          # dL/dmargin = -σ(-margin)
+eps = 1e-6
+grad_numeric = (loss_of_margin(margin0 + eps) - loss_of_margin(margin0 - eps)) / (2 * eps)
+grad_beta = (dpo_loss(pc, pr, rc, rr, beta + eps)[0] - dpo_loss(pc, pr, rc, rr, beta - eps)[0]) / (2 * eps)
+grad_chosen = (dpo_loss(pc + eps, pr, rc, rr, beta)[0] - dpo_loss(pc - eps, pr, rc, rr, beta)[0]) / (2 * eps)
+
+print(f"  当前 loss={loss0:.4f}  margin={margin0:+.4f}")
+print(f"  dL/dmargin（解析）    : {grad_analytic:+.4f}")
+print(f"  dL/dmargin（数值差分）: {grad_numeric:+.4f}   ← 两者一致，说明梯度推导正确")
+print(f"  dL/dβ（数值）         : {grad_beta:+.4f}   （= dL/dmargin × margin/β = {grad_analytic * margin0 / beta:+.4f}）")
+print(f"  dL/d(logp_chosen)     : {grad_chosen:+.4f}   ← 负号 = 提高 chosen 概率会降低 loss")
+print(f"\n  梯度幅度 |dL/dmargin| = {abs(grad_analytic):.3f}；margin=0 时取最大值 0.5，margin 越大越接近 0")
+print("  工程含义：模型越确信 chosen 更好，梯度越小 → DPO 自动聚焦到「还没学会的难样本」")
+
+@@ md
+## 7. SFT / LoRA / QLoRA / DPO / RLHF 怎么选
+
+| 方法 | 数据量 | 显存（7B） | 训练成本 | 解决什么 | 何时用 |
+| --- | --- | --- | --- | --- | --- |
+| **SFT 全量** | 10k~100k | 84GB+ | 高 | 全面改变行为 | 有充足数据和算力，且要长期迭代 |
+| **LoRA** | 1k~50k | ~20GB | 低 | 风格/格式/领域适配 | **默认首选** |
+| **QLoRA** | 1k~50k | ~10GB | 低（慢 20~40%） | 同上，但硬件受限 | 只有单张 24G 卡 |
+| **DPO** | 5k~50k 偏好对 | ~20GB | 中 | 偏好对齐（更有用/更安全） | SFT 之后做第二段 |
+| **RLHF/PPO** | 10k+ 偏好对 | 4 个模型 | 很高 | 复杂目标（含可验证奖励） | 大厂/有专门团队 |
+
+**三条落地建议**：
+
+1. **先证明 prompt 做不到**：用 03_02 的方法把 prompt 优化到极限，仍不达标再微调；
+2. **LoRA 起步，数据先行**：500 条高质量样本 > 5000 条脏数据；
+3. **必须留评估集**：微调前后用同一套 golden set 对比（第 6 章），否则你无法证明它变好了。
+
+## 小结
+
+1. **微调适合「行为」，RAG 适合「知识」，prompt 适合「格式」**；能用 prompt 解决的不要微调。
+2. **数据格式**：SFT 用 `instruction/input/output`（或 `messages`），DPO 用 `prompt/chosen/rejected`；
+   数据质量比算法重要，`output` 必须是线上愿意说出口的话。
+3. **LoRA 把可训练参数降到 3%**（d=512, r=8 时），因为只训 `ΔW = BA` 且 `B` 初始为 0（起点等于基座）；
+   推理可合并，零额外延迟。本例 numpy 训练 400 步：loss 1.05 → 0.022（收敛到噪声底），
+   测试集相对误差 0.379 → 0.011，学到的 `ΔW` 与真实方向余弦相似度 1.00。
+4. **QLoRA = 4bit NF4 基座 + fp16 adapter + 双重量化 + paged optimizer**，让 7B 微调从 84GB 降到 ~10GB。
+5. **DPO 用「相对 logprob」代替 reward model**，损失是 `-log σ(β·margin)`；margin≈0 时梯度最大（≈0.5），
+   已经对齐的样本梯度趋近 0 —— 优化自动聚焦难样本；β 控制离参考模型的距离。
+6. **RLHF/PPO 复杂度高 10 倍**（4 个模型在线），除非有可验证奖励，否则 DPO 够用。
+
+## 练习
+
+1. 把 numpy LoRA 的 `r` 从 8 改成 2 和 32，各重跑一次，记录最终 loss 与测试集相对误差。
+   画出「rank - 误差」曲线，说明为什么 r 太小会欠拟合、太大就失去 LoRA 的意义。
+2. 给 `dpo_loss` 加一个 `label_smoothing` 参数（DPO-Positive 论文里的做法），
+   让 loss 在 margin 很大时也不完全为 0，并说明这解决了什么问题。
+3. 用上面的显存公式，估算「13B 模型 + QLoRA + 4096 上下文」在 40G 卡上要几张、
+   batch size 最大能设多少。把你的假设（激活占比）写清楚，并说明哪个假设最不确定。

@@ -1,0 +1,12 @@
+{"qid": "rag-001", "question": "退款超过 50000 元需要谁审批？", "gold_doc_ids": ["SOP-REFUND-QUALITY", "SOP-ORDER-EXCEPTION"], "answer_keywords": ["财务总监", "运营总监"]}
+{"qid": "rag-002", "question": "物流轨迹多久没更新算滞留？", "gold_doc_ids": ["SOP-LOGISTICS-DELAY"], "answer_keywords": ["48"]}
+{"qid": "rag-003", "question": "战略客户的 SLA 延迟赔付比例是多少？", "gold_doc_ids": ["SOP-SLA-POLICY"], "answer_keywords": ["5%", "30%"]}
+{"qid": "rag-004", "question": "净缺口怎么计算？", "gold_doc_ids": ["SOP-INVENTORY-SHORTAGE"], "answer_keywords": ["安全库存", "在途"]}
+{"qid": "rag-005", "question": "MES 出现 MAT-SHORT 报警应该先做什么？", "gold_doc_ids": ["SOP-MES-ALARM"], "answer_keywords": ["缺料", "在途"]}
+{"qid": "rag-006", "question": "MySQL 连接数打满能不能直接重启数据库？", "gold_doc_ids": ["RB-DB-POOL"], "answer_keywords": ["禁止", "重启"]}
+{"qid": "rag-007", "question": "Redis 出现大量 evicted_keys 怎么处理？", "gold_doc_ids": ["RB-REDIS-EVICT"], "answer_keywords": ["大 key", "命中率"]}
+{"qid": "rag-008", "question": "Pod OOMKilled 应该先看什么？", "gold_doc_ids": ["RB-K8S-CRASHLOOP"], "answer_keywords": ["describe", "logs"]}
+{"qid": "rag-009", "question": "消费积压时能不能调整消费位点？", "gold_doc_ids": ["RB-MQ-BACKLOG"], "answer_keywords": ["禁止", "补偿"]}
+{"qid": "rag-010", "question": "质量退货的补偿可以发现金吗？", "gold_doc_ids": ["SOP-REFUND-QUALITY"], "answer_keywords": ["优惠券", "现金"]}
+{"qid": "rag-011", "question": "P0 异常的首次响应时限是多久？", "gold_doc_ids": ["SOP-ORDER-EXCEPTION"], "answer_keywords": ["30 分钟"]}
+{"qid": "rag-012", "question": "插单生产需要满足什么条件？", "gold_doc_ids": ["SOP-MES-ALARM", "SOP-INVENTORY-SHORTAGE"], "answer_keywords": ["利用率", "审批"]}

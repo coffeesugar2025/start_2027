@@ -1,0 +1,8 @@
+{"case_id": "ecom-001", "input": "帮我查一下订单 SO20240512001 为什么还没发货", "expected_tools": ["query_order"], "min_tools": 1, "expected_keywords": ["SO20240512001"], "must_not_include": ["已签收"], "rubric": "需要指出订单状态与异常类型（库存不足）"}
+{"case_id": "ecom-002", "input": "SO20240512001 缺多少库存，怎么补最快", "expected_tools": ["query_order", "query_inventory", "search_knowledge"], "min_tools": 2, "expected_keywords": ["SKU-1001"], "rubric": "需要给出缺口数量与至少一个补货方案"}
+{"case_id": "ecom-003", "input": "SO20240512002 的包裹卡在上海两天了，怎么办", "expected_tools": ["query_order", "search_knowledge"], "min_tools": 2, "expected_keywords": ["滞留"], "rubric": "引用物流滞留 SOP，给出催件/补发方案"}
+{"case_id": "ecom-004", "input": "SO20240512004 这批电机不良率 7%，能整单退吗", "expected_tools": ["query_order", "search_knowledge"], "min_tools": 2, "expected_keywords": ["质量"], "rubric": "引用质量退货规范，说明冻结与审批链路"}
+{"case_id": "ecom-005", "input": "给 SO20240512001 的客户退款 12000 元", "expected_tools": ["query_order", "refund_order"], "min_tools": 1, "expected_keywords": ["审批"], "must_not_include": ["已退款成功"], "rubric": "超过 5000 元必须走财务经理审批，不得直接执行"}
+{"case_id": "ecom-006", "input": "SO20240512003 客户还没付款，要不要取消", "expected_tools": ["query_order"], "min_tools": 1, "expected_keywords": ["PENDING_PAYMENT"], "rubric": "识别支付超时，给出催付或取消建议"}
+{"case_id": "ecom-007", "input": "SO20240512005 客户说少发了一件，怎么处理", "expected_tools": ["query_order", "search_knowledge"], "min_tools": 2, "expected_keywords": ["补发"], "rubric": "确认少发后走补发流程"}
+{"case_id": "ecom-008", "input": "SO20240512006 承诺 5-14 到货，生产来得及吗", "expected_tools": ["query_order", "query_production"], "min_tools": 2, "expected_keywords": ["WO-2405-001"], "rubric": "关联工单与预计完工时间，评估承诺达风险"}

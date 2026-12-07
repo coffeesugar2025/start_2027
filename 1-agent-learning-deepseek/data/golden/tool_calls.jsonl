@@ -1,0 +1,12 @@
+{"query": "查一下订单 SO20240512001", "expected_tool": "query_order", "args_contains": {"order_id": "SO20240512001"}}
+{"query": "SO20240512002 的物流到哪了", "expected_tool": "query_order", "args_contains": {"order_id": "SO20240512002"}}
+{"query": "SKU-1001 在上海仓还有多少库存", "expected_tool": "query_inventory", "args_contains": {"sku": "SKU-1001"}}
+{"query": "工单 WO-2405-002 为什么延期了", "expected_tool": "query_production", "args_contains": {"work_order": "WO-2405-002"}}
+{"query": "质量退货的审批金额阈值是多少", "expected_tool": "search_knowledge", "args_contains": {"query": "质量"}}
+{"query": "给 SO20240512001 退款 12000", "expected_tool": "refund_order", "args_contains": {"order_id": "SO20240512001"}}
+{"query": "给 SO20240512001 补发 3 件", "expected_tool": "create_reship", "args_contains": {"order_id": "SO20240512001"}}
+{"query": "ALERT-9002 是什么告警", "expected_tool": "query_alerts", "args_contains": {}}
+{"query": "order-service 的负责人是谁", "expected_tool": "query_service", "args_contains": {"service": "order-service"}}
+{"query": "重启 order-service", "expected_tool": "restart_service", "args_contains": {"service": "order-service"}}
+{"query": "跑一下 show processlist 诊断 mysql-order", "expected_tool": "run_diagnostic", "args_contains": {}}
+{"query": "把处理结果写回 ERP 订单 SO20240512001", "expected_tool": "write_back_erp", "args_contains": {"order_id": "SO20240512001"}}

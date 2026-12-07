@@ -1,0 +1,293 @@
+@@ md
+# 05_02 MCP 集成：把 ERP 能力做成「标准插座」
+
+> **MCP（Model Context Protocol）** 是 Agent 与外部工具之间的标准协议：
+> 服务端声明「我有哪些工具、参数是什么」，客户端负责发现、调用、传上下文。
+> 它解决的是**工具生态碎片化**——不再为每个系统写一套私有 function calling。
+
+一次 MCP 集成的四要素：
+
+| 要素 | 在 MCP 里怎么体现 |
+| --- | --- |
+| 协议 | JSON-RPC over stdio / SSE / Streamable HTTP；工具用 JSON Schema 描述 |
+| 鉴权 | 传输层 token（HTTP header）或进程边界（stdio）；工具内部再查业务权限 |
+| 幂等 | 写工具必须带 `idempotency_key`，服务端去重 |
+| 失败处理 | 业务错误返回结构化 `code`；协议/权限错误抛 `ToolError`（`isError=true`） |
+
+本节做两件事：先用 `fastmcp` 写一个 **ERP MCP Server**（3 个工具），
+分别用「进程内 Client」和「HTTP + LangChain 适配器」接入，最后讨论 schema、权限、超时、错误码。
+
+@@ code
+import asyncio
+import json
+import logging
+import threading
+import time
+
+import uvicorn
+from fastmcp import Client, FastMCP
+from fastmcp.exceptions import ToolError
+
+from agent_learning import data
+from agent_learning.config import settings
+from agent_learning.enterprise import check_tool_permission
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, section, table
+
+# 本节会故意触发 ToolError，演示时临时关闭日志，避免输出被错误栈淹没
+logging.disable(logging.CRITICAL)
+
+banner("05_02 MCP 集成", "ERP MCP Server · 进程内 Client · HTTP + LangChain 适配器")
+print(describe(get_model()))
+
+@@ md
+## 1. 设计工具：三个工具覆盖「读 / 读 / 写」
+
+MCP 工具的 `docstring` 就是给模型看的 description，参数类型注解会自动生成 JSON Schema。
+设计原则：
+
+- **一个工具只做一件事**，名字用 `系统_动作` 前缀（`erp_query_order`），避免多系统重名；
+- **读工具返回结构化字段**，不要返回一大段文本（模型难解析、token 也贵）；
+- **写工具必须带幂等键**，并且内部再过一遍权限，不能假设「能连上就是有权限」。
+
+库存用一个可变的 `STOCK` 字典模拟 WMS 的扣减，方便观察补发前后的变化。
+
+@@ code
+mcp = FastMCP("erp-tools")
+STOCK = {item["sku"]: item["available"] for item in data.inventory()}
+RESHIP_SEEN: dict[str, dict] = {}  # 幂等表：idempotency_key -> 结果
+
+
+def _require(actor: str, tool: str, payload: dict) -> None:
+    """工具内部的第二道闸：MCP 只管协议，业务权限必须自己查。"""
+    verdict = check_tool_permission(actor, tool, payload)
+    if not verdict["allowed"]:
+        raise ToolError(f"PERMISSION_DENIED: 角色 {verdict['role']} 无权调用 {tool}")
+    if verdict["needs_approval"]:
+        raise ToolError(f"APPROVAL_REQUIRED: 需要 {verdict['approver_role']} 审批")
+
+@@ code
+@mcp.tool
+def erp_query_order(order_id: str) -> dict:
+    """查询 ERP 订单：状态、异常类型、金额、承诺交期、明细行。"""
+    order = data.find_order(order_id)
+    if not order:
+        return {"ok": False, "code": "ORDER_NOT_FOUND", "retryable": False, "order_id": order_id}
+    return {
+        "ok": True,
+        "order_id": order["order_id"],
+        "status": order["status"],
+        "exception_type": order["exception_type"],
+        "priority": order["priority"],
+        "amount": order["amount"],
+        "promised_delivery": order["promised_delivery"],
+        "lines": order["lines"],
+    }
+
+
+@mcp.tool
+def erp_query_inventory(sku: str, warehouse: str | None = None) -> dict:
+    """查询 WMS 库存：可用量、安全库存、在途量、净缺口。"""
+    item = data.find_inventory(sku, warehouse)
+    if not item:
+        return {"ok": False, "code": "SKU_NOT_FOUND", "retryable": False, "sku": sku}
+    available = STOCK.get(item["sku"], item["available"])
+    net_gap = available + item["in_transit"] - item["safety_stock"]
+    return {"ok": True, **item, "available": available, "net_gap": net_gap, "shortage": net_gap < 0}
+
+@@ code
+@mcp.tool
+def erp_create_reship(order_id: str, qty: int = 1, actor: str = "U-1001", idempotency_key: str = "") -> dict:
+    """创建补发单（写操作）：扣减可用库存，必须带幂等键，重复键返回同一结果。"""
+    _require(actor, "create_reship", {"order_id": order_id})
+    if idempotency_key and idempotency_key in RESHIP_SEEN:
+        return {**RESHIP_SEEN[idempotency_key], "duplicate": True}
+    order = data.find_order(order_id)
+    if not order:
+        return {"ok": False, "code": "ORDER_NOT_FOUND", "retryable": False, "order_id": order_id}
+    sku = order["lines"][0]["sku"]
+    if qty > STOCK.get(sku, 0):
+        return {"ok": False, "code": "INSUFFICIENT_STOCK", "retryable": False,
+                "available": STOCK.get(sku, 0), "requested": qty, "sku": sku}
+    STOCK[sku] = STOCK.get(sku, 0) - qty
+    result = {"ok": True, "code": "OK", "reship_id": f"RS{order_id[-6:]}", "order_id": order_id,
+              "sku": sku, "qty": qty, "remaining": STOCK[sku], "duplicate": False}
+    if idempotency_key:
+        RESHIP_SEEN[idempotency_key] = result
+    return result
+
+
+@mcp.tool
+async def erp_slow_quote(sku: str) -> dict:
+    """模拟慢接口：用于演示客户端超时控制。"""
+    await asyncio.sleep(0.3)
+    return {"ok": True, "sku": sku, "quote": "模拟报价"}
+
+@@ md
+## 2. 进程内 Client：开发调试最快的方式
+
+`async with Client(mcp)` 不经过网络，直接在同一进程调用服务端对象，适合：
+
+- 单元测试 / CI（无需端口、无清理负担）；
+- 本地开发时快速验证工具 schema 和返回。
+
+下面列出工具清单与入参，然后依次调用。注意 `call_tool` 的返回值统一是
+`CallToolResult`：`content` 是给模型看的文本块，`structured_content` 是结构化数据。
+
+@@ code
+async def list_in_process() -> list[dict]:
+    async with Client(mcp) as client:
+        tools = await client.list_tools()
+        rows = []
+        for tool in tools:
+            schema = tool.inputSchema or {}
+            rows.append({
+                "tool": tool.name,
+                "required": ",".join(schema.get("required", [])) or "-",
+                "params": ",".join(schema.get("properties", {}).keys()),
+                "desc": (tool.description or "")[:34],
+            })
+        return rows
+
+
+rows = await list_in_process()
+table(rows, columns=["tool", "required", "params", "desc"])
+
+@@ code
+async def call_in_process():
+    async with Client(mcp) as client:
+        order = await client.call_tool("erp_query_order", {"order_id": "SO20240512001"})
+        stock = await client.call_tool("erp_query_inventory", {"sku": "SKU-1001", "warehouse": "WH-SH-01"})
+        reship = await client.call_tool("erp_create_reship",
+                                        {"order_id": "SO20240512001", "qty": 5, "idempotency_key": "RS-KEY-1"})
+        again = await client.call_tool("erp_create_reship",
+                                       {"order_id": "SO20240512001", "qty": 5, "idempotency_key": "RS-KEY-1"})
+        return order.data, stock.data, reship.data, again.data
+
+
+order_data, stock_data, reship_data, again_data = await call_in_process()
+print(f"订单 {order_data['order_id']} 状态={order_data['status']} 异常={order_data['exception_type']}")
+print(f"库存 可用={stock_data['available']} 缺口={stock_data['net_gap']} 短缺={stock_data['shortage']}")
+print(f"补发  首次 qty={reship_data['qty']} 剩余={reship_data['remaining']} duplicate={reship_data['duplicate']}")
+print(f"补发  重放 qty={again_data['qty']} 剩余={again_data['remaining']} duplicate={again_data['duplicate']}")
+assert again_data["duplicate"] is True and again_data["remaining"] == reship_data["remaining"]
+
+@@ md
+## 3. 错误处理：业务错误 vs 协议错误
+
+MCP 里有两类失败，处理方式完全不同：
+
+| 类型 | 例子 | 返回方式 | 客户端看到 |
+| --- | --- | --- | --- |
+| 业务错误 | 订单不存在、库存不足 | 正常返回 `{ok: false, code: ...}` | 可以读 code 做分支 |
+| 协议/权限错误 | 无权补发、工具不存在、超时 | 抛 `ToolError` | `isError=true`，调用失败 |
+
+业务错误**不要**抛异常：抛了模型就看不到 `code`，只能看到一段错误文本。
+权限错误**必须**抛异常：这是「调用被拒绝」，不能被模型当成普通业务结果继续编。
+
+@@ code
+async def error_demos():
+    out = []
+    async with Client(mcp) as client:
+        missing = await client.call_tool("erp_query_order", {"order_id": "SO-NOT-EXIST"})
+        out.append(("订单不存在", missing.data["code"]))
+        try:
+            await client.call_tool("erp_create_reship", {"order_id": "SO20240512001", "qty": 1, "actor": "U-4001"})
+        except ToolError as exc:
+            out.append(("审计员补发", str(exc)[:60]))
+        try:
+            await client.call_tool("erp_unknown_tool", {})
+        except ToolError as exc:
+            out.append(("工具不存在", str(exc)[:60]))
+        try:
+            await asyncio.wait_for(client.call_tool("erp_slow_quote", {"sku": "SKU-1001"}), timeout=0.1)
+            out.append(("慢工具超时", "未超时"))
+        except (asyncio.TimeoutError, TimeoutError):
+            out.append(("慢工具超时", "TimeoutError（客户端 0.1s 主动放弃）"))
+    return out
+
+
+table([{"场景": a, "结果": b} for a, b in await error_demos()])
+
+@@ md
+## 4. HTTP 传输：让 MCP Server 成为独立进程
+
+真实部署里 MCP Server 通常独立运行（独立扩缩容、独立权限边界），客户端通过
+**Streamable HTTP** 连接。这里用 `uvicorn` 在后台线程起服务：
+
+- `mcp.http_app(stateless_http=True)`：无状态模式，适合「工具即服务」，不必维护会话；
+- `server.started` 轮询等待就绪，避免客户端先于服务端发起连接；
+- 结束时 `server.should_exit = True` 并 `join`，保证端口释放。
+
+> 生产环境应把 MCP Server 放进容器，并在网关层做 mTLS / OAuth2；本节只演示传输本身。
+
+@@ code
+http_app = mcp.http_app(stateless_http=True)
+config = uvicorn.Config(http_app, host="127.0.0.1", port=8799, log_level="error")
+server = uvicorn.Server(config)
+thread = threading.Thread(target=server.run, daemon=True)
+thread.start()
+for _ in range(100):
+    if server.started:
+        break
+    time.sleep(0.05)
+print(f"MCP HTTP Server started={server.started} url=http://127.0.0.1:8799/mcp")
+assert server.started
+
+@@ code
+from langchain_mcp_adapters.client import MultiServerMCPClient
+from langchain_mcp_adapters.tools import load_mcp_tools
+
+lc_client = MultiServerMCPClient(
+    {"erp": {"transport": "streamable_http", "url": "http://127.0.0.1:8799/mcp"}}
+)
+async with lc_client.session("erp") as session:
+    lc_tools = await load_mcp_tools(session)
+    print("LangChain 发现的工具：", [t.name for t in lc_tools])
+    bucket = {t.name: t for t in lc_tools}
+    started = time.perf_counter()
+    result = await bucket["erp_query_inventory"].ainvoke({"sku": "SKU-1001"})
+    elapsed = (time.perf_counter() - started) * 1000
+    print(f"ainvoke 耗时 {elapsed:.0f}ms，返回 {type(result).__name__}，块数 {len(result)}")
+    print("首个内容块：", str(result[0])[:180])
+
+@@ md
+### 4.1 收尾：务必优雅退出
+
+后台线程 + 全局 server 是「进程内起服务」的常用技巧，但**必须**显式退出，
+否则下次运行会端口占用（`address already in use`），Notebook 也会挂住不结束。
+
+@@ code
+server.should_exit = True
+thread.join(timeout=10)
+print(f"server 已退出：{not thread.is_alive()}，端口 8799 已释放")
+assert not thread.is_alive()
+
+@@ md
+## 5. 一张表：MCP 集成的工程要点
+
+| 维度 | 做法 | 本节对应代码 |
+| --- | --- | --- |
+| 工具 schema | 类型注解 + docstring 自动生成；名字带系统前缀 | `erp_query_order` 等 |
+| 权限 | 传输层鉴权 + 工具内 `check_tool_permission` 二次校验 | `_require()` |
+| 超时 | 客户端 `asyncio.wait_for`；服务端对下游再设超时 | `erp_slow_quote` |
+| 幂等 | 写工具带 `idempotency_key`，服务端去重表 | `RESHIP_SEEN` |
+| 错误码 | 业务错误结构化返回；权限/协议错误抛 `ToolError` | `ORDER_NOT_FOUND` / `PERMISSION_DENIED` |
+| 传输 | 开发用进程内 Client；生产用 Streamable HTTP / stdio | 两种都演示了 |
+
+> 选型建议：**stdio** 适合本地 IDE/桌面 Agent（进程边界即权限边界）；
+> **HTTP** 适合企业内多 Agent 共享工具服务；**SSE** 只用于需要服务端主动推送的旧场景。
+
+## 小结
+
+1. MCP 把「工具」变成可发现的标准接口：schema 自动生成、调用走 JSON-RPC、传输可替换。
+2. 进程内 `Client(mcp)` 适合开发与测试；HTTP + `MultiServerMCPClient` 适合生产，工具是**异步**的，必须 `await tool.ainvoke(...)`。
+3. 权限要做两层：传输层证明「谁能连」，工具内证明「谁能做」，缺一不可。
+4. 业务错误返回 `code`，权限错误抛 `ToolError`——错误类型决定了模型能否继续自主决策。
+5. 写工具必须幂等；起后台服务必须优雅退出，否则下次执行必挂。
+
+## 练习
+
+1. 给 `erp_create_reship` 增加「审批中」状态：当 `needs_approval=True` 时返回 `APPROVAL_REQUIRED` 而不是抛错，并设计一个 `erp_confirm_reship(approval_id)` 工具，说明两个工具之间的幂等如何衔接。
+2. 用 `MultiServerMCPClient` 同时接入两个 Server（ERP + WMS），实现「按工具名前缀路由」，并处理其中一个 Server 不可用时的降级。
+3. 为 MCP Server 增加一个 `erp_batch_query_orders(order_ids: list[str])` 工具，比较「批量工具」与「N 次单查」在延迟和 token 上的差异。

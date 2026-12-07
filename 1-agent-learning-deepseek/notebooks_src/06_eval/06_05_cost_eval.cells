@@ -1,0 +1,260 @@
+@@ md
+# 06_05 成本评测：每个任务到底烧了多少钱
+
+> 「这个功能上线一个月要多少钱？」——这个问题答不上来的团队，通常也答不上「这个功能值不值得做」。
+
+Agent 的成本和传统 API 不一样：**一次任务 = N 次模型调用**，每次调用都把「系统提示 + 工具 schema + 历史消息 + 工具结果」
+重新当输入发一遍。所以成本不是「一次请求的价格」，而是 `Σ(输入 tokens) × 单价 + Σ(输出 tokens) × 单价`。
+
+本节做四件事：**核算**（每任务多少钱）、**对比**（全大模型 vs 路由到小模型）、**护栏**（超预算怎么办）、**优化**（清单）。
+
+@@ code
+import json
+import re
+
+from agent_learning import data
+from agent_learning.models import MODEL_CATALOG
+from agent_learning.nb import banner, table
+from agent_learning.tokens import count_tokens, estimate_cost
+from agent_learning.tools import TOOL_REGISTRY, tool_manifest
+
+banner("06_05 成本评测", "token 核算 → 路由对比 → 预算护栏 → 优化清单")
+
+table(
+    [{"模型": name, "tier": m["tier"], "input $/1M": m["input"], "output $/1M": m["output"]}
+     for name, m in MODEL_CATALOG.items()],
+    limit=8,
+)
+
+@@ md
+## 1. 口径先定死，否则算出来的数没意义
+
+| 成本项 | 计算方式 | 易错点 |
+| --- | --- | --- |
+| 输入 tokens | 系统提示 + 工具 schema + 用户输入 + 历史 + 工具结果 | **工具结果也算输入**，检索类任务里它往往是大头 |
+| 输出 tokens | 模型生成的正文 + 思考 | 输出单价通常是输入的 3~20 倍 |
+| 单任务成本 | `Σ_input/1M × price_in + Σ_output/1M × price_out` | 多轮工具要按**轮次累加**，不是只算一次 |
+| 月成本 | `单任务成本 × 日活任务数 × 30` | 别忘了失败重试的放大 |
+
+下面的采集器完全离线：用真实业务工具返回的内容算 token，输出的部分按「取证摘要 + 建议」模板估算长度
+（离线没有真实生成长度，这一点必须写明，否则成本会被系统性低估或高估）。
+
+@@ code
+CASES = data.golden("ecom_tasks")
+SYSTEM = "你是电商履约 Agent，先取证再下结论；写操作必须走审批。"
+TOOL_SCHEMA_TOKENS = count_tokens(json.dumps(tool_manifest(), ensure_ascii=False))
+ORDER_RE = re.compile(r"SO\d{8,}")
+
+print(f"系统提示 tokens : {count_tokens(SYSTEM)}")
+print(f"工具 schema tokens: {TOOL_SCHEMA_TOKENS}（{len(TOOL_REGISTRY)} 个工具的 JSON Schema，每轮都要重发）")
+
+
+def quick_calls(text):
+    """简化取证器：只为核算 token 量级，不追求工具选择正确率。"""
+    match = ORDER_RE.search(text)
+    oid = match.group(0) if match else None
+    calls = [("query_order", {"order_id": oid})] if oid else []
+    if any(k in text for k in ("库存", "缺多少")):
+        calls.append(("query_inventory", {"sku": "SKU-1001"}))
+    if any(k in text for k in ("生产", "工单", "来得及")):
+        calls.append(("query_production", {"work_order": "SKU-1002"}))
+    if any(k in text for k in ("物流", "滞留", "质量", "退货", "补发", "少发", "缺多少")):
+        calls.append(("search_knowledge", {"query": text[:24], "top_k": 3}))
+    return calls
+
+
+def profile(case):
+    """跑一次取证，按轮次累加 token，估算单任务成本结构。"""
+    inp = count_tokens(SYSTEM) + TOOL_SCHEMA_TOKENS + count_tokens(case["input"])
+    tools = quick_calls(case["input"])
+    for name, args in tools:
+        inp += count_tokens(json.dumps(args, ensure_ascii=False))
+        try:
+            result = TOOL_REGISTRY[name].invoke(args)
+        except Exception as exc:  # noqa: BLE001
+            result = {"error": str(exc)}
+        inp += count_tokens(json.dumps(result, ensure_ascii=False, default=str))
+        inp += 8                                        # 每轮消息的角色/分隔开销
+    summary = f"已取证 {len(tools)} 项。"
+    for name, _ in tools:
+        summary += "依据知识库与业务数据给出处置建议。"
+    return {"input": inp, "output": count_tokens(summary[:300]), "tools": len(tools)}
+
+
+PROFILES = [{"case": c["case_id"], **profile(c)} for c in CASES]
+table([{**p, "cost@deepseek": round(estimate_cost(p["input"], p["output"], 0.28, 0.42), 6)} for p in PROFILES], limit=8)
+
+@@ md
+## 2. 三档价格下的单任务成本
+
+同一份 token 用量，换模型价格差 5~10 倍。先把「全用大模型」「全用小模型」「路由」三种策略算出来：
+
+- **全大模型**：`gpt-4.1`（2.00 / 8.00 美元每 1M tokens）——质量上限，成本也上限；
+- **全小模型**：`deepseek-chat`（0.28 / 0.42）——便宜，但复杂任务容易漏证；
+- **路由**：简单任务走小模型、复杂任务走大模型。**判据要写死**：工具轮次 ≥3 或有写操作 → 大模型。
+
+@@ code
+def strategy_cost(model_name, profile_row, tier=None):
+    price = MODEL_CATALOG[model_name]
+    return estimate_cost(profile_row["input"], profile_row["output"], price["input"], price["output"])
+
+
+def is_complex(profile_row, case):
+    return profile_row["tools"] >= 3 or bool(case.get("expected_error")) or "退款" in case["input"]
+
+
+rows = []
+for case, p in zip(CASES, PROFILES):
+    big = strategy_cost("gpt-4.1", p)
+    small = strategy_cost("deepseek-chat", p)
+    routed = big if is_complex(p, case) else small
+    rows.append({"case": case["case_id"], "tools": p["tools"], "input": p["input"], "output": p["output"],
+                 "全大模型$": round(big, 6), "全小模型$": round(small, 6),
+                 "路由$": round(routed, 6), "路由去向": "大模型" if is_complex(p, case) else "小模型"})
+table(rows, limit=8)
+
+total_big = sum(r["全大模型$"] for r in rows)
+total_small = sum(r["全小模型$"] for r in rows)
+total_route = sum(r["路由$"] for r in rows)
+print(f"\n8 任务合计：全大模型 ${total_big:.6f}｜全小模型 ${total_small:.6f}｜路由 ${total_route:.6f}")
+print(f"路由相对全大模型节省：{(1 - total_route / total_big):.1%}；单任务平均 ${total_route / len(rows):.6f}")
+
+@@ md
+### 读表：路由为什么能省这么多
+
+1. **大头是输入而不是输出**：工具 schema（16 个工具）每轮重发一遍，实测 `962` tokens；
+   8 个任务平均输入约 `1500` tokens（其中 schema 就占 962），输出只有 `26~62`。
+   所以「压缩工具数量/描述」比「限制回答长度」更省钱。
+2. **成本差异来自单价而不是用量**：同一份 token，大模型是小模型的 5~7 倍。
+   路由的本质是「把便宜的活儿交给便宜的模型」，而不是「让模型少干活」。
+3. **路由有质量代价**：小模型在复杂任务上会漏证（06_01 的 v1 就是例子）。
+   所以路由必须配一条**回退规则**：小模型失败（校验不过/工具报错）自动升级大模型重试一次。
+
+@@ code
+monthly_tasks = 5000
+table(
+    [
+        {"策略": "全大模型 gpt-4.1", "单任务$": round(total_big / len(rows), 6),
+         "月成本$(5000 任务)": round(total_big / len(rows) * monthly_tasks, 2), "相对基线": "—"},
+        {"策略": "路由（6 小 2 大）", "单任务$": round(total_route / len(rows), 6),
+         "月成本$(5000 任务)": round(total_route / len(rows) * monthly_tasks, 2),
+         "相对基线": f"-{(1 - total_route / total_big):.0%}"},
+        {"策略": "全小模型 deepseek-chat", "单任务$": round(total_small / len(rows), 6),
+         "月成本$(5000 任务)": round(total_small / len(rows) * monthly_tasks, 2),
+         "相对基线": f"-{(1 - total_small / total_big):.0%}"},
+    ],
+    limit=3,
+)
+
+@@ md
+## 3. 预算护栏：超预算时降级还是中止
+
+成本控制不能靠「大家都注意点」，要靠**代码里的三道闸门**：
+
+```text
+闸门 1（单次）：预估成本 > 单任务预算      → 降级到便宜模型，再超则中止
+闸门 2（累计）：当日累计 + 预估 > 日预算   → 中止，并告警（这是真正的兜底）
+闸门 3（异常）：单任务成本 > 历史 P99 × 3  → 标记异常任务，进人工复核
+```
+
+关键设计：**决策点在调用之前**（先估后调），否则钱已经花掉了。预估用「历史均值 × 1.3」足够，
+不需要很准——护栏的目的是**防跑飞**，不是精确计费。
+
+@@ code
+class BudgetGuard:
+    """预算护栏：调用前决策（ok / degrade / abort），调用后记账。"""
+
+    def __init__(self, per_task_usd, per_day_usd):
+        self.per_task = per_task_usd
+        self.per_day = per_day_usd
+        self.spent = 0.0
+        self.events = []
+
+    def check(self, estimate, tag=""):
+        if self.spent + estimate > self.per_day:
+            decision = "abort"
+            reason = f"日预算 ${self.per_day} 将超（已花 ${self.spent:.6f}，本次预计 ${estimate:.6f}）"
+        elif estimate > self.per_task:
+            decision = "degrade"
+            reason = f"单任务预计 ${estimate:.6f} > 预算 ${self.per_task}"
+        else:
+            decision, reason = "ok", "预算内"
+        self.events.append({"tag": tag, "estimate": estimate, "decision": decision})
+        return {"decision": decision, "reason": reason}
+
+    def spend(self, cost, tag=""):
+        self.spent += cost
+
+    def snapshot(self):
+        return {"spent": round(self.spent, 6), "budget": self.per_day,
+                "aborts": sum(1 for e in self.events if e["decision"] == "abort"),
+                "degrades": sum(1 for e in self.events if e["decision"] == "degrade")}
+
+
+guard = BudgetGuard(per_task_usd=0.003, per_day_usd=0.006)
+for case, p in zip(CASES[:4], PROFILES[:4]):
+    est = strategy_cost("gpt-4.1", p)
+    verdict = guard.check(est, case["case_id"])
+    if verdict["decision"] == "ok":
+        guard.spend(est, case["case_id"])
+    elif verdict["decision"] == "degrade":
+        guard.spend(est * 0.12, case["case_id"])       # 降级后按小模型价格记账
+    print(f"{case['case_id']}: 预估 ${est:.6f} → {verdict['decision']:<8} {verdict['reason']}")
+print("护栏账本：", guard.snapshot())
+
+@@ md
+护栏的三个工程细节，缺一个就会在真实流量里翻车：
+
+- **降级要换模型，不是换参数**：降级目标必须预先登记（价格、能力下限），不能临时指定；
+- **中止要给业务可用的响应**：返回「当前排队较久，已转人工」比抛 500 好；
+- **护栏本身要可观测**：`abort/降级` 次数进 Metrics，突增就说明预算定错了或者有人在刷。
+
+@@ code
+card = {
+    "dimension": "成本",
+    "metrics": {
+        "cost_per_task_all_big_usd": round(total_big / len(rows), 6),
+        "cost_per_task_routed_usd": round(total_route / len(rows), 6),
+        "cost_per_task_all_small_usd": round(total_small / len(rows), 6),
+        "saving_vs_all_big": round(1 - total_route / total_big, 3),
+        "monthly_cost_5000_tasks_usd": round(total_route / len(rows) * monthly_tasks, 2),
+        "avg_input_tokens": round(sum(p["input"] for p in PROFILES) / len(PROFILES)),
+        "avg_output_tokens": round(sum(p["output"] for p in PROFILES) / len(PROFILES)),
+    },
+}
+from agent_learning.config import ARTIFACTS_DIR
+
+target = ARTIFACTS_DIR / "eval" / "dashboard"
+target.mkdir(parents=True, exist_ok=True)
+(target / "06_05_cost_eval.json").write_text(json.dumps(card, ensure_ascii=False, indent=2), encoding="utf-8")
+print("评测卡片已写入：", target / "06_05_cost_eval.json")
+
+@@ md
+## 4. 成本优化清单（按投入产出排序）
+
+| # | 措施 | 预期节省 | 代价/风险 | 落地难度 |
+| --- | --- | --- | --- | --- |
+| 1 | **路由到小模型**（简单任务走便宜档） | 60~75% | 复杂任务质量下滑，需失败升级 | 中 |
+| 2 | **精确缓存**（同输入同输出，`hash` 命中） | 20~40% | 数据更新要失效策略 | 低 |
+| 3 | **工具裁剪**（只挂当前任务需要的 3~5 个工具） | 15~30% 输入 | 工具发现能力下降，需路由前置 | 中 |
+| 4 | **语义缓存**（相似问题复用答案） | 10~25% | 相似但不同答案会答错，必须带阈值 | 高 |
+| 5 | **输出长度约束**（`max_tokens` + 结构化输出） | 5~15% | 长答案场景受限（报告类不适用） | 低 |
+| 6 | **离线批处理**（非实时任务攒批跑） | 30~50% | 有时延，需要任务队列 | 中 |
+
+> 排序原则：**先做「不改行为」的**（缓存、输出约束），再做「改行为」的（路由、工具裁剪）。
+> 每上一项都要重跑 06_01 + 06_02，确认 pass_rate 没有掉——**省钱不能靠牺牲通过率**。
+
+@@ md
+## 小结
+
+1. **成本要按「任务」算，不是按「请求」算**：一次任务 = N 轮模型调用，每轮都重发系统提示与工具 schema。
+2. **输入是大头**：工具 schema 和工具结果都算输入，裁剪工具比限制输出更省钱。
+3. **路由是最大杠杆**：单价差 5~7 倍，把简单任务分流就能省 60%+，但必须配「失败自动升级」。
+4. **护栏在调用前决策**：`check → 降级/中止 → spend`，事后记账的护栏没有意义。
+5. **省钱要有验收**：每次降本都重跑通过率评测，否则省下的钱会以线上事故的形式还回去。
+
+## 练习
+
+1. 把 `is_complex()` 的判据从「工具数 ≥3」改成「输入 tokens > 800」，重算路由成本与分流比例，说明哪种判据更稳。
+2. 给 `BudgetGuard` 加一条「P99 异常」闸门：单任务成本超过历史 P99 的 3 倍时中止，并解释为什么这类任务通常意味着死循环。
+3. 估算「精确缓存命中率 30%」对月成本的影响；再说明当知识库每天更新时，缓存 TTL 应该怎么定。

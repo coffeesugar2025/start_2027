@@ -1,0 +1,357 @@
+@@ md
+# 01_04 Workflow / Graph / State Machine
+
+> 上一节用 `while` 手写循环；这一节把循环**画成图**，交给调度器跑。
+> 一旦状态流转可视化，你就能做**断点恢复、并行分支、人工审批、时间旅行**——这是生产级 Agent 的地基。
+
+| 概念 | 关心什么 | 典型实现 | 什么时候用 |
+| --- | --- | --- | --- |
+| **Workflow（工作流）** | 固定步骤、可重试、可补偿 | 步骤编排 + 任务队列 | 流程确定的业务（审批、对账） |
+| **Graph（图）** | 节点 + 边 + 共享状态 | LangGraph `StateGraph` | 有分支/循环/并行的 Agent |
+| **State Machine（状态机）** | 状态与转移的合法性 | 显式状态 + 转移表 | 强约束流程（订单状态、审批状态） |
+
+三者的关系：**Graph 是 State Machine 的通用实现，Workflow 是 Graph 的特例（无环）**。
+Agent 之所以需要图，是因为它的控制流本身就是"条件 + 循环"，不是直线。
+
+@@ code
+from operator import add
+from typing import Annotated, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from agent_learning import data
+from agent_learning.config import settings
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, section, table
+
+banner("01_04 Workflow / Graph / State Machine", "顺序 → 条件 → 循环 → Reducer → Command → Send → 子图")
+print(describe(get_model()))
+
+@@ md
+## 1. 最小 StateGraph：三个节点 + 一条直线
+
+`StateGraph` 只有三样东西：
+
+- **State**：一个 `TypedDict`，所有节点共享（节点返回"部分更新"，不是整个状态）；
+- **Node**：普通函数 `state -> dict`（返回要合并的字段）；
+- **Edge**：`add_edge`（固定）或 `add_conditional_edges`（分支）。
+
+`Annotated[list[str], add]` 是 **reducer**：告诉调度器"这个字段是追加，不是覆盖"。
+
+@@ code
+class OrderState(TypedDict, total=False):
+    order_id: str
+    order: dict
+    inventory: dict
+    shortage: bool
+    decision: str
+    observations: Annotated[list[str], add]
+
+
+def load_order(state: OrderState) -> dict:
+    order = data.find_order(state["order_id"]) or {}
+    return {"order": order, "observations": [f"load_order → {order.get('status', 'NOT_FOUND')}"]}
+
+
+def check_stock(state: OrderState) -> dict:
+    line = state["order"]["lines"][0]
+    inv = data.find_inventory(line["sku"], state["order"]["warehouse"]) or {}
+    return {
+        "inventory": inv,
+        "shortage": inv.get("available", 0) < line["qty"],
+        "observations": [f"check_stock → available={inv.get('available')} need={line['qty']}"],
+    }
+
+
+def decide(state: OrderState) -> dict:
+    return {"decision": "补发+改期" if state["shortage"] else "正常发运",
+            "observations": ["decide → 输出处置结论"]}
+
+
+builder = StateGraph(OrderState)
+builder.add_node("load_order", load_order)
+builder.add_node("check_stock", check_stock)
+builder.add_node("decide", decide)
+builder.add_edge(START, "load_order")
+builder.add_edge("load_order", "check_stock")
+builder.add_edge("check_stock", "decide")
+builder.add_edge("decide", END)
+linear = builder.compile()
+
+@@ code
+out = linear.invoke({"order_id": "SO20240512001", "observations": []})
+table([{"字段": "status", "值": out["order"]["status"]},
+       {"字段": "shortage", "值": out["shortage"]},
+       {"字段": "decision", "值": out["decision"]}])
+print("\nobservations（reducer 累积）：")
+for item in out["observations"]:
+    print("  ·", item)
+
+@@ md
+## 2. 条件边与循环：Agent 的控制流全在这两个原语里
+
+- **条件边**：`add_conditional_edges(源节点, 路由函数, 映射)` —— 路由函数只返回"下一个节点名"；
+- **循环**：把边指回自己（或前面的节点），配一个**计数器 + 退出条件**，否则 `recursion_limit` 会抛错。
+
+> 经验值：任何循环都必须有"最大轮次"或"预算耗尽"两种出口，并且能被观测到（记录 attempts）。
+
+@@ code
+def route_after_check(state: OrderState) -> str:
+    return "reship" if state["shortage"] else "ship"
+
+
+def reship(state: OrderState) -> dict:
+    return {"decision": "创建补发单 + 通知客户改期"}
+
+
+def ship(state: OrderState) -> dict:
+    return {"decision": "按原计划发运"}
+
+
+b2 = StateGraph(OrderState)
+b2.add_node("load_order", load_order)
+b2.add_node("check_stock", check_stock)
+b2.add_node("reship", reship)
+b2.add_node("ship", ship)
+b2.add_edge(START, "load_order")
+b2.add_edge("load_order", "check_stock")
+b2.add_conditional_edges("check_stock", route_after_check, {"reship": "reship", "ship": "ship"})
+b2.add_edge("reship", END)
+b2.add_edge("ship", END)
+branching = b2.compile()
+
+section("两个订单走两条不同分支")
+table([
+    {"order_id": oid, "shortage": branching.invoke({"order_id": oid, "observations": []})["shortage"],
+     "decision": branching.invoke({"order_id": oid, "observations": []})["decision"]}
+    for oid in ("SO20240512001", "SO20240512003")
+])
+
+@@ code
+class RetryState(TypedDict, total=False):
+    attempts: int
+    ok: bool
+    log: Annotated[list[str], add]
+
+
+def try_create_reship(state: RetryState) -> dict:
+    attempt = state.get("attempts", 0) + 1
+    ok = attempt >= 3                      # 模拟前两次下游超时
+    return {"attempts": attempt, "ok": ok, "log": [f"第 {attempt} 次创建补发单 → {'成功' if ok else '失败(超时)'}"]}
+
+
+def should_retry(state: RetryState) -> str:
+    return "done" if state["ok"] else "retry"
+
+
+loop_graph = StateGraph(RetryState)
+loop_graph.add_node("try", try_create_reship)
+loop_graph.add_edge(START, "try")
+loop_graph.add_conditional_edges("try", should_retry, {"retry": "try", "done": END})
+retry_app = loop_graph.compile()
+
+section("循环 + 退出条件（最多 3 次）")
+r = retry_app.invoke({"attempts": 0, "log": []}, {"recursion_limit": 25})
+for line in r["log"]:
+    print("  ·", line)
+print("最终 attempts =", r["attempts"], "| ok =", r["ok"])
+
+@@ md
+## 3. Reducer：同一字段被多个节点写，谁说了算？
+
+默认行为是**覆盖**（后写的赢）。凡是"多个节点/并行分支都要写"的字段，必须声明 reducer：
+
+| 声明 | 行为 | 用途 |
+| --- | --- | --- |
+| `Annotated[list, add]` | 追加合并 | 日志、消息、观察、findings |
+| `Annotated[dict, merge_dicts]` | 浅合并 | 指标、标签 |
+| 无 Annotated | 覆盖 | 当前状态、结论 |
+
+**不加 reducer 却并行写同一个 key，LangGraph 会直接报 `InvalidUpdateError`** —— 这是设计上的保护，不是 bug。
+
+@@ code
+class AddState(TypedDict):
+    logs: Annotated[list[str], add]
+
+
+class LastState(TypedDict):
+    logs: list[str]
+
+
+def make_two_node_graph(state_cls):
+    g = StateGraph(state_cls)
+    g.add_node("a", lambda s: {"logs": ["a"]})
+    g.add_node("b", lambda s: {"logs": ["b"]})
+    g.add_edge(START, "a")
+    g.add_edge("a", "b")
+    g.add_edge("b", END)
+    return g.compile()
+
+
+section("同一个图，只改 state 声明")
+table([
+    {"state": "Annotated[list, add]（追加）", "结果": make_two_node_graph(AddState).invoke({"logs": ["start"]})["logs"]},
+    {"state": "list（覆盖）", "结果": make_two_node_graph(LastState).invoke({"logs": ["start"]})["logs"]},
+])
+
+@@ md
+## 4. `Command`：让节点自己决定去哪
+
+条件边把"路由逻辑"放在图结构里，`Command` 把"路由逻辑"放进节点内部：
+
+```python
+return Command(goto="reship", update={"trail": [...]})
+```
+
+| 对比 | 条件边 | `Command` |
+| --- | --- | --- |
+| 路由代码位置 | 独立的 route 函数 | 节点内部 |
+| 适合 | 结构清晰、分支多 | 路由需要节点内部信息（如 LLM 决策） |
+| 与 `Send` 配合 | 需 `add_conditional_edges` | 节点可直接返回 `list[Send]` |
+| 可读性 | 图上一眼看清 | 需要读代码 |
+
+Agent 场景更常用 `Command`：**模型输出什么，就跳到哪个 agent**（见 01_05 Supervisor）。
+
+@@ code
+from langgraph.types import Command
+
+
+class FlowState(TypedDict, total=False):
+    shortage: bool
+    result: str
+    trail: Annotated[list[str], add]
+
+
+def triage(state: FlowState) -> Command:
+    target = "reship" if state["shortage"] else "notify"
+    return Command(goto=target, update={"trail": [f"triage → {target}"]})
+
+
+def reship_node(state: FlowState) -> Command:
+    return Command(goto=END, update={"result": "已创建补发单 RS512001", "trail": ["reship → 结束"]})
+
+
+def notify_node(state: FlowState) -> Command:
+    return Command(goto=END, update={"result": "正常发运，无需干预", "trail": ["notify → 结束"]})
+
+
+c1 = StateGraph(FlowState)
+c1.add_node("triage", triage)
+c1.add_node("reship", reship_node)
+c1.add_node("notify", notify_node)
+c1.add_edge(START, "triage")
+cmd_app = c1.compile()
+
+section("Command 路由（无需 add_conditional_edges）")
+for shortage in (True, False):
+    out = cmd_app.invoke({"shortage": shortage, "trail": []})
+    print(f"shortage={shortage} → {out['result']} | 轨迹: {out['trail']}")
+
+@@ md
+## 5. `Send`：map-reduce 式并行
+
+`Send(node, arg)` 会在**同一超步**里派生多个任务，各自拿到独立输入，结果通过 reducer 汇总。
+典型用途：批量查询（多个 SKU 并行查库存）、多路检索、多 Agent fan-out（见 01_05）。
+
+注意两点：
+
+1. `Send` 必须由**路由函数**返回（`add_conditional_edges` 的 path），不能在普通节点里 return；
+2. 并行分支**不能写同一个没有 reducer 的 key**。
+
+@@ code
+from langgraph.types import Send
+
+
+class FanState(TypedDict, total=False):
+    skus: list[str]
+    findings: Annotated[list[str], add]
+
+
+def dispatch(state: FanState) -> list[Send]:
+    return [Send("inspect", {"sku": sku}) for sku in state["skus"]]
+
+
+def inspect(state: dict) -> dict:
+    inv = data.find_inventory(state["sku"]) or {}
+    return {"findings": [f"{state['sku']}: available={inv.get('available')} safety={inv.get('safety_stock')}"]}
+
+
+f = StateGraph(FanState)
+f.add_node("dispatch", lambda s: {})
+f.add_node("inspect", inspect)
+f.add_edge(START, "dispatch")
+f.add_conditional_edges("dispatch", dispatch, ["inspect"])
+f.add_edge("inspect", END)
+fan_app = f.compile()
+
+section("一次派发，多路并行")
+res = fan_app.invoke({"skus": ["SKU-1001", "SKU-1002", "SKU-1003"], "findings": []})
+for line in res["findings"]:
+    print("  ·", line)
+
+@@ md
+## 6. 子图：把一坨节点打包成可复用单元
+
+子图就是把 `compile()` 后的图当成一个节点 `add_node("名字", subgraph)`。
+状态按 key **自动对接**：父子共享同名 key，子图未声明的 key 不会污染父状态。
+
+工程价值：**同一个"库存核查"子图，可以被 10 个父图复用**，各自只关心自己的编排。
+
+@@ code
+class SubState(TypedDict, total=False):
+    sku: str
+    available: int
+    note: str
+
+
+class ParentState(TypedDict, total=False):
+    sku: str
+    available: int
+    note: str
+    summary: str
+
+
+def sub_fetch(state: SubState) -> dict:
+    inv = data.find_inventory(state["sku"]) or {}
+    return {"available": inv.get("available", 0)}
+
+
+def sub_judge(state: SubState) -> dict:
+    return {"note": "低于安全库存" if state["available"] < 15 else "库存健康"}
+
+
+sub = StateGraph(SubState)
+sub.add_node("fetch", sub_fetch)
+sub.add_node("judge", sub_judge)
+sub.add_edge(START, "fetch")
+sub.add_edge("fetch", "judge")
+sub.add_edge("judge", END)
+stock_check = sub.compile()
+
+p = StateGraph(ParentState)
+p.add_node("stock_check", stock_check)
+p.add_node("summarize", lambda s: {"summary": f"{s['sku']} available={s['available']} → {s['note']}"})
+p.add_edge(START, "stock_check")
+p.add_edge("stock_check", "summarize")
+p.add_edge("summarize", END)
+parent_app = p.compile()
+
+print("父图节点：", list(parent_app.get_graph().nodes))
+print("\n调用结果：", parent_app.invoke({"sku": "SKU-1001"})["summary"])
+print("\nMermaid（可直接贴进文档/看板）：")
+print(parent_app.get_graph().draw_mermaid()[:420])
+
+@@ md
+## 小结
+
+- **StateGraph = State（含 reducer）+ Node（返回部分更新）+ Edge（固定/条件）**；条件边和自环就足以表达 Agent 的全部分支与循环。
+- **Reducer 决定并行写是否安全**：日志/观察/消息用 `add`，结论类字段保持覆盖；不加 reducer 并行写会直接报错，这是保护。
+- **`Command` 把路由放进节点内部**（适合"模型决定下一步"），**条件边把路由放在图结构上**（适合结构清晰的流程），二者可以混用。
+- **`Send` 实现 map-reduce 并行**：批量查询、多路检索、多 Agent fan-out 都靠它；必须由路由函数返回。
+- **子图 = 可复用编排单元**：父子状态按同名 key 对接，是复杂系统做"分层设计"的关键手段。
+
+## 练习
+
+1. 给"补发重试"循环加一条规则：若 `attempts >= 2` 则转入人工审批节点（用 `Command(goto=...)` 实现），并说明为什么这比继续重试更好。
+2. 把第 1 节的直线图改成"并行核查库存 + 并行核查生产工单"，用两个 `Send` 分支汇总到同一个 `observations` reducer，统计两种实现的超步（super-step）数量差异。
+3. 给 `ParentState` 增加 `checkpointer=InMemorySaver()`，用 `get_state_history` 观察子图执行前后的状态快照，说明子图的状态是否出现在父图检查点里。

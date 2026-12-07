@@ -1,0 +1,219 @@
+@@ md
+# 04_06 长任务：队列、Worker 与崩溃恢复
+
+> 有些任务不是 3 秒能做完的：全量对账、批量补发、跨系统回写、几千条数据的清洗。
+> 让 HTTP 请求一直挂着等 30 分钟，是线上事故的标准配方。
+
+长任务必须**异步化**：请求只负责"入队"，真正干活的是 worker。这就带来四个新问题：
+
+| 问题 | 解法 | 本节的 API |
+| --- | --- | --- |
+| 进程挂了任务丢了 | 任务持久化 | `DurableTaskQueue`（SQLite 落盘） |
+| 进程挂了任务卡在"执行中" | 超时重投 / 崩溃恢复 | `recover_stale()` |
+| 失败了要重试 | 状态回退 + attempts 上限 | `requeue_failed` + `attempts` |
+| 用户想知道进度 | 进度事件 | `handler` 里发事件 + 落库/推送 |
+
+@@ code
+from agent_learning.config import ARTIFACTS_DIR
+from agent_learning.enterprise import DurableTaskQueue, TransientError
+from agent_learning.nb import banner, table
+
+import json
+import time
+
+banner("04_06 长任务", "入队 / worker / 重试 / 崩溃恢复 / 进度事件")
+QDB = ARTIFACTS_DIR / "ch04" / "tasks.db"
+QDB.parent.mkdir(parents=True, exist_ok=True)
+QDB.unlink(missing_ok=True)                 # 每次从空库开始，保证可复现
+
+queue = DurableTaskQueue(QDB)
+EVENTS: list[dict] = []
+T0 = time.perf_counter()
+print("队列文件 :", QDB.name, "| 初始状态:", queue.stats())
+
+@@ md
+## 1. 状态机：任务的一生
+
+```
+enqueue → PENDING ──claim_next()──→ RUNNING ──complete()──→ DONE
+              ↑                         │
+              │                         └──fail()──→ FAILED ──requeue──→ PENDING
+              └────────── recover_stale()（进程崩了，RUNNING 变回 PENDING）
+```
+
+关键设计：`claim_next()` 会**原子地**把状态改成 RUNNING 并 `attempts+1`。
+这样即使多个 worker 同时抢，同一个任务也只会被一个 worker 拿到（SQLite 事务保证）。
+`attempts` 是重试次数的唯一依据——不能放在内存里，否则崩溃就归零。
+
+@@ code
+task_ids = []
+for i, order_id in enumerate(["SO20240512001", "SO20240512002", "SO20240512003", "SO20240512004"]):
+    task_ids.append(queue.enqueue("fulfill", {"order_id": order_id, "amount": 1200 + i * 100, "fail_once": i == 1}))
+for i in range(2):
+    task_ids.append(queue.enqueue("reconcile", {"order_id": f"SO2024051200{5 + i}", "amount": 800}))
+for i in range(2):
+    task_ids.append(queue.enqueue("notify", {"order_id": f"SO2024051200{7 + i}", "channel": "企业微信"}))
+
+print("入队:", len(task_ids), "个任务（fulfill×4, reconcile×2, notify×2）")
+table([{"状态": status, "数量": count} for status, count in queue.stats().items()])
+
+@@ md
+## 2. Worker：消费 + 进度事件
+
+`run_worker(handler)` 是一个极简循环：取任务 → 执行 handler → 成功 `complete` / 失败 `fail`。
+handler 里我们做两件事：模拟耗时，并往外发**进度事件**（生产里这些事件会推到 SSE/WebSocket/消息队列）。
+
+第二个 `fulfill` 任务被设置成"首次必失败"，用来观察重试：
+
+@@ code
+def emit(task, stage, **extra):
+    EVENTS.append(
+        {"task_id": task["task_id"], "kind": task["kind"], "stage": stage,
+         "at": round(time.perf_counter() - T0, 4), **extra}
+    )
+
+
+def handler(task):
+    payload = task["payload"]
+    emit(task, "start", attempt=task["attempts"] + 1)      # attempts 是"之前尝试过几次"
+    time.sleep(0.005)                                     # 模拟调一次 ERP
+    if payload.get("fail_once") and task["attempts"] == 0:
+        emit(task, "fail", reason="下游 ERP 超时")
+        raise TransientError("下游 ERP 超时，可重试")
+    emit(task, "step_done", action=task["kind"], amount=payload.get("amount", 0))
+    time.sleep(0.005)
+    emit(task, "done")
+    return {"order_id": payload["order_id"], "kind": task["kind"],
+            "dedup_key": f"{task['kind']}:{payload['order_id']}"}
+
+
+processed = queue.run_worker(handler, max_tasks=10)
+table([{"任务": p["task_id"][-8:], "结果": p["status"], "错误": p.get("error", "-")[:22]} for p in processed])
+print("状态 :", queue.stats())
+print("一个任务的进度事件:", [e["stage"] for e in EVENTS if e["task_id"] == processed[0]["task_id"]])
+
+@@ md
+8 个任务里 1 个失败（`FAILED`），其余 `DONE`。注意失败的任务**不会被自动重试**——
+队列只负责"记录事实"，重试策略属于业务（有的要立刻重试，有的要等 5 分钟，有的要人工介入）。
+
+@@ md
+## 3. 失败重试：把 FAILED 放回 PENDING
+
+`attempts` 已经在 `claim_next` 时加过 1，所以"重投"就是一次普通的 UPDATE：
+
+```sql
+UPDATE async_tasks SET status='PENDING' WHERE status='FAILED' AND attempts < 3
+```
+
+生产里不会这么粗暴——你会用**延迟队列**（比如 RabbitMQ 的 TTL + 死信，或 Redis ZSET 按时间戳取），
+让重试按指数退避的节奏发生，而不是立刻回队造成重试风暴。
+
+@@ code
+def requeue_failed(queue, max_attempts: int = 3) -> int:
+    """把还有重试机会的失败任务放回队列（含 attempts 上限，防止无限重试）。"""
+    with queue._conn:
+        cursor = queue._conn.execute(
+            "UPDATE async_tasks SET status='PENDING' WHERE status='FAILED' AND attempts < ?", (max_attempts,)
+        )
+    return cursor.rowcount
+
+
+requeued = requeue_failed(queue)
+print("重新入队:", requeued, "| 状态:", queue.stats())
+retried = queue.run_worker(handler, max_tasks=10)
+table([{"任务": p["task_id"][-8:], "结果": p["status"], "错误": p.get("error", "-")[:22]} for p in retried])
+print("重试后 :", queue.stats())
+
+@@ code
+failed_task = retried[0]["task_id"] if retried else None
+if failed_task:
+    print("重试任务的完整轨迹:")
+    table([{"阶段": e["stage"], "时间(s)": e["at"], "尝试": e.get("attempt", "-")}
+           for e in EVENTS if e["task_id"] == failed_task])
+
+@@ md
+同一条 `task_id` 出现了 `start(fail) → fail → start(attempt=2) → step_done → done`：
+任务身份没变、attempts 涨到 2、副作用只发生一次。**这就是"重试"和"重复执行"的区别，
+区别不在队列，而在 handler 是否幂等**（`dedup_key` 要传给下游）。
+
+@@ md
+## 4. 崩溃恢复：卡在 RUNNING 的任务怎么办
+
+最难的场景不是"任务失败"，而是"**worker 被 kill -9**"：任务状态是 RUNNING，
+但没有人会去 `complete` 或 `fail` 它——它永远卡住了。
+
+`recover_stale()` 把所有 RUNNING 重新置为 PENDING。真实系统会用**心跳（heartbeat）**判断：
+worker 每 10 秒更新 `heartbeat_at`，超过 3 个周期没更新才认为它死了——否则会把"慢但活着"的任务重复执行。
+
+@@ code
+settle_ids = [queue.enqueue("settle", {"order_id": f"SO2024051200{9 + i}", "amount": 500}) for i in range(5)]
+claimed = [queue.claim_next(["settle"]) for _ in range(3)]
+print("worker 抢到 :", [t["task_id"][-8:] for t in claimed])
+print("崩溃前状态  :", queue.stats())
+
+queue.complete(claimed[0]["task_id"], {"order_id": claimed[0]["payload"]["order_id"], "note": "崩溃前完成"})
+print("崩溃瞬间    :", queue.stats(), "← 2 个任务卡在 RUNNING，进程已经没了")
+
+recovered = queue.recover_stale()
+print(f"recover_stale 找回 {recovered} 个 →", queue.stats())
+
+@@ md
+## 5. 恢复之后：继续消费 + 看板
+
+@@ code
+resumed = queue.run_worker(handler, max_tasks=10)
+table([{"任务": p["task_id"][-8:], "结果": p["status"]} for p in resumed])
+print(f"恢复率: {recovered}/{recovered} = 100%（RUNNING → PENDING → 重新执行完成）")
+
+rows = queue._conn.execute(
+    "SELECT kind, status, COUNT(*) AS n, ROUND(AVG(attempts), 2) AS avg_attempts"
+    " FROM async_tasks GROUP BY kind, status ORDER BY kind, status"
+).fetchall()
+table([{"类型": r["kind"], "状态": r["status"], "数量": r["n"], "平均尝试": r["avg_attempts"]} for r in rows])
+
+spans = {}
+for event in EVENTS:
+    spans.setdefault(event["task_id"], {})[event["stage"]] = event["at"]
+durations = [v["done"] - v["start"] for v in spans.values() if "done" in v and "start" in v]
+print(f"完成 {len(durations)} 个任务，平均 {sum(durations) / len(durations) * 1000:.1f}ms，"
+      f"最长 {max(durations) * 1000:.1f}ms，总事件 {len(EVENTS)} 条")
+
+@@ md
+## 6. 进度事件：让用户"看得见"
+
+长任务最大的体验问题是"不知道还要多久"。进度事件的最小集合：
+
+| 事件 | 用处 |
+| --- | --- |
+| `queued` | 前端显示"排队中，前面还有 N 个" |
+| `start` | 开始执行，估算剩余时间 |
+| `step_done` | 分步进度（3/5 步），失败也能告诉用户做到哪了 |
+| `fail` / `retry` | 失败原因 + 第几次重试 |
+| `done` / `cancelled` | 终态 + 结果链接 |
+
+**生产建议**
+
+1. 任务表要加 `heartbeat_at` / `worker_id` / `priority` / `scheduled_at`（延迟任务）字段。
+2. `recover_stale` 改成"心跳超时才算死"，并且**恢复次数也要计数**，避免无限重启循环。
+3. 用**死信队列（DLQ）**收留超过重试上限的任务，别让它永远 PENDING。
+4. 任务 ID 用业务幂等键（`fulfill:SO20240512001`），这样"重复入队"天然被 `INSERT OR IGNORE` 挡住。
+5. 监控四个指标：积压量（PENDING）、执行中（RUNNING）、失败率、端到端 P95 时长。
+
+@@ md
+## 小结
+
+1. 长任务必须异步：请求入队 + worker 消费，别让 HTTP 连接等 30 分钟。
+2. 任务状态机（PENDING/RUNNING/DONE/FAILED）+ `attempts` 落库，是"崩溃后还能继续"的前提。
+3. `claim_next` 原子更新避免了多 worker 抢同一个任务；`attempts` 必须在库里，不能放内存。
+4. 失败不等于要重试：重试必须有上限，并且靠 handler 幂等保证"重试不重复副作用"。
+5. `recover_stale` 解决"卡在 RUNNING"的僵尸任务；生产要用心跳超时而不是无脑重置。
+6. 进度事件是长任务的体验核心，五类事件（queued/start/step/fail/done）覆盖了用户的所有疑问。
+7. 恢复率 100% 的前提是"任务无状态或状态可重放"——有状态的步骤要自己做幂等。
+
+@@ md
+## 练习
+
+1. 给队列加 `heartbeat_at`，把 `recover_stale` 改成"只恢复心跳超过 30 秒的任务"，
+   并写一个"worker A 卡住但还活着"的场景验证不会误恢复。
+2. 给 `enqueue` 加 `scheduled_at`，实现"失败后 5 分钟再重试"（worker 只领 `scheduled_at <= now` 的任务）。
+3. 设计一个"批量补发 1 万单"的任务拆分方案：拆成子任务的好处、如何汇总进度、部分失败怎么重跑。

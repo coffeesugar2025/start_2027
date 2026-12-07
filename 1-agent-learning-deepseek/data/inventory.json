@@ -1,0 +1,69 @@
+{
+  "inventory": [
+    {
+      "sku": "SKU-1001",
+      "name": "工业级传感器 A1",
+      "warehouse": "WH-SH-01",
+      "bin": "A-01-03",
+      "available": 6,
+      "allocated": 20,
+      "safety_stock": 15,
+      "in_transit": 0,
+      "lead_time_days": 12,
+      "supplier": "深圳敏芯电子",
+      "status": "SHORTAGE"
+    },
+    {
+      "sku": "SKU-1002",
+      "name": "控制器 B2",
+      "warehouse": "WH-SH-01",
+      "bin": "A-02-07",
+      "available": 42,
+      "allocated": 13,
+      "safety_stock": 20,
+      "in_transit": 30,
+      "lead_time_days": 7,
+      "supplier": "苏州瑞控",
+      "status": "HEALTHY"
+    },
+    {
+      "sku": "SKU-1003",
+      "name": "温控模块 C3",
+      "warehouse": "WH-SH-01",
+      "bin": "B-01-01",
+      "available": 88,
+      "allocated": 2,
+      "safety_stock": 30,
+      "in_transit": 0,
+      "lead_time_days": 5,
+      "supplier": "宁波海辰",
+      "status": "HEALTHY"
+    },
+    {
+      "sku": "SKU-1004",
+      "name": "伺服电机 D4",
+      "warehouse": "WH-WX-02",
+      "bin": "C-03-02",
+      "available": 58,
+      "allocated": 0,
+      "safety_stock": 40,
+      "in_transit": 0,
+      "lead_time_days": 15,
+      "supplier": "无锡华工",
+      "status": "QUALITY_HOLD"
+    },
+    {
+      "sku": "SKU-1005",
+      "name": "连接线束 E5",
+      "warehouse": "WH-SH-01",
+      "bin": "B-02-05",
+      "available": 210,
+      "allocated": 17,
+      "safety_stock": 50,
+      "in_transit": 0,
+      "lead_time_days": 3,
+      "supplier": "东莞联捷",
+      "status": "HEALTHY"
+    }
+  ]
+}

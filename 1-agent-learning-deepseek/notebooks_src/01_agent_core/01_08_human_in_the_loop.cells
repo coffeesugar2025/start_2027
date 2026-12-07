@@ -1,0 +1,310 @@
+@@ md
+# 01_08 人在回路（Human-in-the-Loop）
+
+> Agent 越能干，越需要"刹车"。HITL 不是"加个确认框"，而是一套**可中断、可恢复、可审计**的机制。
+
+三个介入时机：
+
+| 时机 | 手段 | 例子 |
+| --- | --- | --- |
+| **执行前**（最常用） | `interrupt` + 审批中间件 | 退款、重启、改单、发通知 |
+| **执行中** | 流式输出 + 人工打断 | 长任务发现方向错了 |
+| **执行后** | 结果复核 + 写回确认 | 对外答复、批量数据修正 |
+
+技术上只有两个原语：**`interrupt(payload)` 挂起** + **`Command(resume=value)` 恢复**。
+剩下的是"怎么把审批决定记进状态机、怎么持久化、超时怎么办"。
+
+@@ code
+import json
+import time
+from typing import Annotated, TypedDict
+from operator import add
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+
+from agent_learning import data
+from agent_learning.config import settings
+from agent_learning.enterprise import actor_context
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, section, show_messages, table
+from agent_learning.offline import scripted_model
+from agent_learning.tools import query_order, refund_order
+
+banner("01_08 Human-in-the-Loop", "interrupt / resume / 审批中间件 / 断点恢复 / 超时升级")
+print(describe(get_model()))
+
+@@ md
+## 1. 原语：`interrupt()` 挂起，`Command(resume=...)` 恢复
+
+`interrupt(payload)` 在节点内部调用时，会**暂停图执行**并把 `payload` 交给调用方；
+恢复时把人类决定作为**该节点的返回值**传回去。
+
+关键点：**节点会从头重新执行**（不是从中间某行继续），所以 `interrupt` 之前的代码必须可重入（幂等、无副作用）。
+
+@@ code
+class ApprovalState(TypedDict, total=False):
+    request: str
+    amount: float
+    status: str
+    decision: Annotated[list[str], add]
+
+
+def submit(state: ApprovalState) -> dict:
+    return {"status": "PENDING"}                      # 提交审批单
+
+
+def human_gate(state: ApprovalState) -> dict:
+    answer = interrupt({"action": "refund_order", "amount": state["amount"],
+                        "ask": "是否批准这笔退款？", "risk": "资金流出，不可逆"})
+    approved = bool(answer.get("approved"))
+    return {"status": "APPROVED" if approved else "REJECTED",
+            "decision": [f"{'批准' if approved else '驳回'}：{answer.get('note', '未填写理由')}"]}
+
+
+def execute_refund(state: ApprovalState) -> dict:
+    if state["status"] != "APPROVED":                 # 未批准绝不执行
+        return {"status": "SKIPPED"}
+    data.audit("U-3001", "refund_order", "SO20240512001", before=None, after={"amount": state["amount"]})
+    return {"status": "REFUND_SUBMITTED"}
+
+
+g = StateGraph(ApprovalState)
+g.add_node("submit", submit)
+g.add_node("human_gate", human_gate)
+g.add_node("execute_refund", execute_refund)
+g.add_edge(START, "submit")
+g.add_edge("submit", "human_gate")
+g.add_edge("human_gate", "execute_refund")
+g.add_edge("execute_refund", END)
+approval_app = g.compile(checkpointer=InMemorySaver())
+
+cfg = {"configurable": {"thread_id": "approval-1"}}
+paused = approval_app.invoke({"request": "退款 12800", "amount": 12800.0, "decision": []}, cfg)
+print("调用返回的 key：", list(paused.keys()))
+print("interrupt payload：", json.dumps(paused["__interrupt__"][0].value, ensure_ascii=False))
+snap = approval_app.get_state(cfg)
+print("当前状态：", snap.values["status"], "| 下一个节点：", snap.next, "| 已暂停")
+
+@@ code
+section("人工批准后恢复")
+resumed = approval_app.invoke(Command(resume={"approved": True, "note": "财务已核对合同与发票"}), cfg)
+print("最终状态：", resumed["status"])
+print("审批记录：", resumed["decision"])
+
+section("状态机轨迹（时间旅行）")
+table([
+    {"快照": i, "status": s.values.get("status"), "next": str(s.next), "decision": s.values.get("decision")}
+    for i, s in enumerate(approval_app.get_state_history(cfg))
+])
+
+@@ md
+## 2. 审批中间件：`approve / edit / reject / respond`
+
+`HumanInTheLoopMiddleware(interrupt_on={"refund_order": True})` 把"执行前暂停"做成中间件，
+不用改工具、不用改图。中断时会给出 `action_requests`，并声明允许的决策类型：
+
+| 决策 | 含义 | 执行结果 |
+| --- | --- | --- |
+| `approve` | 按原参数执行 | 工具真实调用 |
+| `edit` | 人工改参数后执行 | 用**修改后**的参数调用（如把 1200 改成 800） |
+| `reject` | 驳回，附理由 | 不执行，理由回给模型 |
+| `respond` | 不执行工具，直接给出人类答复 | 模型收到这条答复继续 |
+
+@@ code
+def build_hitl_agent(script):
+    model = get_model(script=script)
+    return create_agent(
+        model,
+        tools=[query_order, refund_order],
+        middleware=[HumanInTheLoopMiddleware(interrupt_on={"refund_order": True})],
+        checkpointer=InMemorySaver(),
+        system_prompt="你是电商客服助手。写操作必须走审批流程。",
+    )
+
+
+REFUND_CALL = {"content": "", "tool_calls": [{"name": "refund_order",
+                                              "args": {"order_id": "SO20240512001", "amount": 1200, "reason": "少发补偿"},
+                                              "id": "c1"}]}
+agent = build_hitl_agent([REFUND_CALL, "退款已提交，请留意到账通知。"])
+cfg1 = {"configurable": {"thread_id": "hitl-approve"}}
+
+with actor_context("U-1001"):
+    hit = agent.invoke({"messages": [HumanMessage("给 SO20240512001 退款 1200 元")]}, config=cfg1)
+
+req = hit["__interrupt__"][0].value["action_requests"][0]
+print("待审批工具：", req["name"])
+print("参数        ：", json.dumps(req["args"], ensure_ascii=False))
+print("允许的决策  ：", hit["__interrupt__"][0].value["review_configs"][0]["allowed_decisions"])
+
+@@ code
+section("决策 1：approve —— 按原参数执行")
+with actor_context("U-1001"):
+    approved = agent.invoke(Command(resume={"decisions": [{"type": "approve"}]}), config=cfg1)
+show_messages(approved["messages"], max_len=110)
+
+@@ code
+section("决策 2：reject —— 驳回并说明理由")
+agent_r = build_hitl_agent([REFUND_CALL, "已收到驳回意见，我调整方案后再申请。"])
+cfg2 = {"configurable": {"thread_id": "hitl-reject"}}
+with actor_context("U-1001"):
+    agent_r.invoke({"messages": [HumanMessage("给 SO20240512001 退款 1200 元")]}, config=cfg2)
+    rejected = agent_r.invoke(Command(resume={"decisions": [{"type": "reject", "message": "金额需财务复核，先补质检报告"}]}), config=cfg2)
+for m in rejected["messages"]:
+    if type(m).__name__ == "ToolMessage":
+        print("ToolMessage →", m.content[:120])
+
+section("决策 3：edit —— 人工改金额后执行（1200 → 800）")
+agent_e = build_hitl_agent([REFUND_CALL, "已按人工调整后的金额提交。"])
+cfg3 = {"configurable": {"thread_id": "hitl-edit"}}
+with actor_context("U-1001"):
+    agent_e.invoke({"messages": [HumanMessage("给 SO20240512001 退款 1200 元")]}, config=cfg3)
+    edited = agent_e.invoke(Command(resume={"decisions": [{"type": "edit", "edited_action": {
+        "name": "refund_order",
+        "args": {"order_id": "SO20240512001", "amount": 800, "reason": "按实际少发数量补偿"},
+    }}]}), config=cfg3)
+for m in edited["messages"]:
+    if type(m).__name__ == "ToolMessage":
+        print("ToolMessage →", m.content[:160])
+
+@@ md
+## 3. SQLite 检查点：进程重启后还能接着批
+
+内存 `InMemorySaver` 一重启就没了。生产用 `SqliteSaver`（或 Postgres）：
+**审批单在数据库里，等人来批可能是几小时后的事**，进程早就重启过好几轮。
+
+下面演示"挂起 → 关闭连接 → 重新打开 → 恢复执行"的完整链路。
+
+@@ code
+import pathlib
+
+from agent_learning.config import ARTIFACTS_DIR
+
+# 用绝对路径：Jupyter 内核的工作目录是 notebooks/ 下的子目录，相对路径会写错地方
+db_path = pathlib.Path(ARTIFACTS_DIR) / "hitl_checkpoints.sqlite"
+db_path.parent.mkdir(parents=True, exist_ok=True)
+db_path.unlink(missing_ok=True)
+cfg_db = {"configurable": {"thread_id": "approval-persist"}}
+
+# 第一次：进程 A —— 触发中断后退出
+with SqliteSaver.from_conn_string(str(db_path)) as saver_a:
+    agent_a = create_agent(get_model(script=[REFUND_CALL, "已提交"]), tools=[refund_order],
+                           middleware=[HumanInTheLoopMiddleware(interrupt_on={"refund_order": True})],
+                           checkpointer=saver_a)
+    with actor_context("U-1001"):
+        first = agent_a.invoke({"messages": [HumanMessage("退款 1200 给 SO20240512001")]}, config=cfg_db)
+print("进程 A 挂起，检查点文件大小：", db_path.stat().st_size, "bytes")
+
+# 第二次：进程 B —— 新连接、新 Agent，靠 thread_id 找回审批单
+with SqliteSaver.from_conn_string(str(db_path)) as saver_b:
+    agent_b = create_agent(get_model(script=["审批通过，退款已提交。"]), tools=[refund_order],
+                           middleware=[HumanInTheLoopMiddleware(interrupt_on={"refund_order": True})],
+                           checkpointer=saver_b)
+    pending = agent_b.get_state(cfg_db)
+    print("进程 B 读到待审批：", pending.values["messages"][-1].tool_calls[0]["args"])
+    with actor_context("U-1001"):
+        second = agent_b.invoke(Command(resume={"decisions": [{"type": "approve"}]}), config=cfg_db)
+print("恢复后状态消息数：", len(second["messages"]))
+print("最后一条：", second["messages"][-1].content)
+
+@@ md
+## 4. 审计：谁批准了什么，必须能查
+
+HITL 的合规价值在于**留痕**：审批人、时间、原始参数、修改后的参数、最终结果。
+本项目用 hash-chain 审计日志（每条记录包含上一条的 hash），任何篡改都会被发现。
+
+@@ code
+with actor_context("U-3001"):
+    data.audit("U-3001", "approve_refund", "SO20240512001", before={"amount": 1200}, after={"status": "APPROVED"})
+    data.audit("U-3001", "reject_refund", "SO20240512004", before={"amount": 6720}, after={"status": "REJECTED", "reason": "缺质检报告"})
+
+rows = data.query("SELECT id, actor, action, target FROM audit_log ORDER BY id DESC LIMIT 5")
+table(rows)
+ok, count = data.verify_audit_chain()
+print(f"\n审计链校验：{'✅ 未被篡改' if ok else '❌ 校验失败'}（共 {count} 条记录）")
+
+@@ md
+## 5. 超时升级：没人批怎么办？
+
+真实审批经常"卡在人上"。策略要提前定好，**不能无限等**：
+
+| 超时 | 动作 | 通知 |
+| --- | --- | --- |
+| 15 分钟 | 提醒审批人 | 企业微信 |
+| 2 小时 | 升级到主管（`approver_role` +1 级） | 企业微信 + 短信 |
+| 24 小时 | 自动驳回 / 转人工工单 | 邮件 + 工单系统 |
+
+实现上就是：**给审批单加 `expires_at` + 一个定时扫描任务**，扫描到超时就改写 `status` 并触发升级。
+下面用本地状态机演示判定逻辑（不依赖真实定时器）。
+
+@@ code
+class ApprovalTicket:
+    """极简审批单状态机：PENDING → APPROVED / REJECTED / ESCALATED / EXPIRED。"""
+
+    SLA_MINUTES = {1: 15, 2: 120, 3: 1440}          # 1=客服 2=主管 3=自动驳回
+
+    def __init__(self, ticket_id: str, amount: float, level: int = 1):
+        self.id, self.amount, self.level = ticket_id, amount, level
+        self.status, self.history = "PENDING", [f"创建 level={level}"]
+
+    def decide(self, approved: bool, note: str = "") -> str:
+        if self.status != "PENDING":
+            raise RuntimeError(f"审批单 {self.id} 已处于 {self.status}，不能重复决策")
+        self.status = "APPROVED" if approved else "REJECTED"
+        self.history.append(f"人工{'批准' if approved else '驳回'}：{note}")
+        return self.status
+
+    def tick(self, elapsed_minutes: float) -> str:
+        if self.status != "PENDING":
+            return self.status
+        if elapsed_minutes >= self.SLA_MINUTES[self.level]:
+            if self.level >= 3:
+                self.status = "EXPIRED"
+                self.history.append(f"{elapsed_minutes:.0f} 分钟无人处理 → 自动驳回")
+            else:
+                self.level += 1
+                self.history.append(f"{elapsed_minutes:.0f} 分钟无人处理 → 升级到 level={self.level}")
+        return self.status
+
+
+section("超时升级演示")
+t = ApprovalTicket("AP-001", 12800.0)
+for minutes in (10, 20, 130, 1500):
+    time.sleep(0.01)                                # 模拟时间流逝，不影响可复现性
+    status = t.tick(minutes)
+    print(f"  经过 {minutes:>4} 分钟 → status={status:<12} level={t.level}")
+table([{"步骤": i + 1, "记录": h} for i, h in enumerate(t.history)])
+
+@@ md
+## 6. 设计清单：HITL 到底该拦什么
+
+| 判断维度 | 该拦（执行前） | 可不拦（执行后审计） |
+| --- | --- | --- |
+| 可逆性 | 不可逆（退款、删除、重启） | 可回滚（改备注、加标签） |
+| 金额 | 超过阈值（如 5000 元） | 小额、低风险 |
+| 影响面 | 影响外部客户 / 生产环境 | 内部只读操作 |
+| 合规 | 涉及资金、个人信息、合同 | 普通查询 |
+| 置信度 | 模型把握低 / 证据冲突 | 证据充分且有引用 |
+
+**反模式**：所有操作都拦（人会疲劳点击"同意"，等于没拦）。
+正确做法是**分级**：只读放行 → 写操作留痕 → 高危审批 → 特大金额双签。
+
+@@ md
+## 小结
+
+- **两个原语**：`interrupt(payload)` 挂起、`Command(resume=value)` 恢复；被中断的节点会**重新执行**，所以 `interrupt` 之前必须无副作用。
+- **中间件把 HITL 变成配置**：`HumanInTheLoopMiddleware(interrupt_on={...})` 支持 `approve / edit / reject / respond` 四种决策，不用改工具代码。
+- **审批必须持久化**：`SqliteSaver`（或 Postgres）让"挂起几小时后重启进程再批"成为可能，`thread_id` 就是审批单号。
+- **审计是 HITL 的核心价值**：谁、何时、批了什么、改了哪些参数，必须写进 hash-chain 日志并可验签。
+- **超时要升级而不是傻等**：15 分钟提醒 → 2 小时升主管 → 24 小时自动驳回，规则要写进状态机而不是靠人记。
+
+## 练习
+
+1. 给 `ApprovalTicket` 增加"双签"逻辑：金额 > 50000 时需要 `finance_manager` 与 `ops_admin` 两个批准，缺一不可；用状态机跑一遍。
+2. 用 `interrupt` 实现"多步审批"（先主管批、再财务批），要求两次中断都能用同一个 `thread_id` 恢复，并展示 `get_state_history`。
+3. 为 `refund_order` 设计"审批决定写回业务系统"的流程：批准后调用工具、驳回后调用通知工具，用 `Command(goto=...)` 实现，并说明如何保证幂等（同一审批单不会重复退款）。

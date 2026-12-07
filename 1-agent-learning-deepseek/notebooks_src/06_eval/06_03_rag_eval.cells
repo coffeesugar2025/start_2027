@@ -1,0 +1,304 @@
+@@ md
+# 06_03 RAG 评测：召回、排序、忠实度，一条链路三个关卡
+
+> RAG 出问题的时候，用户只说「答得不对」，但根因可能在三层里的任意一层：
+> **没检索到**（召回失败）、**排得太靠后**（排序失败）、**检索对了但答歪了**（生成失败）。
+> 三层用一个指标是测不出来的，必须分层度量。
+
+本节用 `data.golden("rag_qa")` 的 12 条问答，把 `vector` / `bm25` / `hybrid` 三种检索模式全跑一遍，
+再用 `rag.faithfulness` 检查答案是否有据可依，最后给出「检索差 vs 生成差」的归因方法。
+
+@@ code
+import statistics
+
+from agent_learning import data, rag
+from agent_learning.nb import banner, table
+
+banner("06_03 RAG 评测", "recall@k / precision@k / MRR / nDCG / faithfulness 全链路")
+
+QA = data.golden("rag_qa")
+INDEX = rag.default_index("all")
+MODES = ("vector", "bm25", "hybrid")
+K = 4
+
+print(f"问答对：{len(QA)} 条（data/golden/rag_qa.jsonl）")
+print(f"索引片段：{len(INDEX.chunks)} 个 chunk，来自 {len(INDEX.docs)} 份文档")
+print(f"评测 k = {K}（取前 {K} 个片段）")
+
+@@ md
+## 1. 数据集与指标口径
+
+`rag_qa` 每条给出：问题、`gold_doc_ids`（标准答案所在的文档）、`answer_keywords`（答案必须说到的要点）。
+**注意 gold 是文档级而不是片段级**——因为业务上「引用哪份 SOP」才是可验收的粒度。
+
+| 指标 | 公式 | 回答什么问题 |
+| --- | --- | --- |
+| recall@k | `|检索到的 gold 文档 ∩ gold| / |gold|` | 该找到的，找到了吗？ |
+| precision@k | `命中 gold 的条数 / k` | 拿回来的 k 条，有几条是有用的？ |
+| MRR | `1 / 第一个 gold 出现的名次` | 用户看到的第一条，对不对？ |
+| nDCG@k | `DCG@k / IDCG@k`，`DCG = Σ 1/log2(rank+1)` | 排序整体质量（越靠前越值钱） |
+| 要点命中率 | `所有 answer_keywords 都出现在答案里` | 生成层有没有答题 |
+| faithfulness | `1 - 无依据句数 / 总句数` | 答案的每句话，上下文里有依据吗？ |
+
+> `recall` 和 `precision` 是**一对矛盾**：k 越大 recall 越高、precision 越低。
+> 所以别单独报 precision，一定要把 k 写进指标名（`P@4` 而不是 `P`）。
+
+@@ code
+table(
+    [
+        {
+            "qid": c["qid"],
+            "问题": c["question"][:26],
+            "gold 文档": ",".join(c["gold_doc_ids"]),
+            "答案要点": ",".join(c["answer_keywords"]),
+        }
+        for c in QA
+    ],
+    limit=12,
+)
+
+@@ code
+def evaluate(mode, rerank=True, k=K):
+    """跑一遍完整链路：检索 → 抽取式作答 → 逐条算指标。"""
+    rows = []
+    for case in QA:
+        docs = INDEX.search(case["question"], k=k, mode=mode, rerank=rerank)
+        ids = [d.metadata["doc_id"] for d in docs]
+        gold = case["gold_doc_ids"]
+        answer = rag.extractive_answer(case["question"], docs)
+        faith = rag.faithfulness(answer, [d.page_content for d in docs])
+        rows.append(
+            {
+                "qid": case["qid"],
+                "question": case["question"],
+                "ids": ids,
+                "gold": gold,
+                "answer": answer,
+                "recall": rag.recall_at_k(ids, gold, k),
+                "precision": rag.precision_at_k(ids, gold, k),
+                "mrr": rag.mrr(ids, gold),
+                "ndcg": rag.ndcg_at_k(ids, gold, k),
+                "kw_hit": all(w in answer for w in case["answer_keywords"]),
+                "faith": faith["score"],
+                "unsupported": faith["unsupported"],
+            }
+        )
+    return rows
+
+
+def summarize(rows):
+    """把逐条结果压成一组可进看板的均值。"""
+    n = len(rows)
+    return {
+        "R@4": round(statistics.fmean(r["recall"] for r in rows), 3),
+        "P@4": round(statistics.fmean(r["precision"] for r in rows), 3),
+        "MRR": round(statistics.fmean(r["mrr"] for r in rows), 3),
+        "nDCG": round(statistics.fmean(r["ndcg"] for r in rows), 3),
+        "要点命中": round(sum(r["kw_hit"] for r in rows) / n, 3),
+        "faithfulness": round(statistics.fmean(r["faith"] for r in rows), 3),
+    }
+
+@@ md
+## 2. 先只看检索层：关掉 rerank
+
+`HybridIndex.search()` 默认 `rerank=True`，重排会**掩盖**三种检索模式的差异——
+因为重排统一用「bigram 覆盖度 + 标题命中」重新打分，把各自的排序特征洗掉了。
+
+所以要做两段评测：
+
+- **检索层**（`rerank=False`）：比较 vector / bm25 / hybrid 的召回与排序能力；
+- **端到端**（`rerank=True`）：比较最终交给用户的东西。
+
+先看检索层。
+
+@@ code
+pure = {mode: evaluate(mode, rerank=False) for mode in MODES}
+PURE = {mode: summarize(rows) for mode, rows in pure.items()}
+table([{"模式": f"{m}（rerank=False）", **s} for m, s in PURE.items()], limit=3)
+
+@@ md
+## 3. 再看端到端：加上重排与生成
+
+这一步才是用户真正感知到的质量。多出来的两列是生成层指标：**要点命中**和 **faithfulness**。
+
+@@ code
+full = {mode: evaluate(mode, rerank=True) for mode in MODES}
+FULL = {mode: summarize(rows) for mode, rows in full.items()}
+table([{"模式": f"{m}（rerank=True）", **s} for m, s in FULL.items()], limit=3)
+
+best = max(FULL, key=lambda m: (FULL[m]["R@4"], FULL[m]["MRR"], FULL[m]["要点命中"]))
+print(f"\n综合最优模式：{best}（R@4={FULL[best]['R@4']}  MRR={FULL[best]['MRR']}  要点命中={FULL[best]['要点命中']}）")
+
+@@ md
+## 4. 画出来：三种模式的关键指标对比
+
+> 读图提醒：纵轴从 0.85 起，是为了让 0.9~1.0 的差距看得见。**截断纵轴会放大差异**，
+> 所以每根柱子上都标了真实数值——做评测图一定要标，否则自己都会被误导。
+
+@@ code
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+from IPython.display import Image, display
+
+from agent_learning.config import ARTIFACTS_DIR
+
+CHART_DIR = ARTIFACTS_DIR / "eval" / "charts"
+CHART_DIR.mkdir(parents=True, exist_ok=True)
+
+metrics = ["R@4", "MRR", "nDCG"]
+x = np.arange(len(metrics))
+width = 0.26
+fig, ax = plt.subplots(figsize=(7.2, 3.6))
+for i, mode in enumerate(MODES):
+    vals = [FULL[mode][m] for m in metrics]
+    bars = ax.bar(x + i * width, vals, width, label=mode)
+    for bar, v in zip(bars, vals):
+        ax.text(bar.get_x() + width / 2, v + 0.004, f"{v:.3f}", ha="center", fontsize=7)
+ax.set_xticks(x + width)
+ax.set_xticklabels(metrics)
+ax.set_ylim(0.85, 1.02)
+ax.set_ylabel("score")
+ax.set_title("Retrieval quality by mode (k=4, rerank=True)")
+ax.legend(fontsize=8, ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.16), frameon=False)
+ax.grid(axis="y", alpha=0.3)
+fig.tight_layout()
+path = CHART_DIR / "06_03_rag_modes.png"
+fig.savefig(path, dpi=110)
+plt.close(fig)
+print("图表已保存：", path)
+display(Image(filename=str(path)))
+
+@@ md
+### 读图要点（这三条比数字本身更重要）
+
+1. **hybrid 没有碾压单路**：这是小语料（11 份文档）的典型现象。
+   文档少时 BM25 的精确词命中已经足够强，向量那点语义泛化能力用不上；
+   语料一大、同义词一多，hybrid 的优势才会显现。**别在小数据上证明架构优劣。**
+2. **rerank 是「普惠」而不是「提优」**：它把 vector 的 MRR 从 0.958 拉到 0.944（还掉了），
+   却把 recall 补到 1.0。重排的目标是「把 gold 顶上去」，不是全面提升。
+3. **离线 embedding 是哈希向量**：本质是「2-gram 词面重合」，跟 BM25 高度同源，
+   所以 vector 与 bm25 的差距才这么小。接真实 embedding 后必须重跑这张图——
+   **换模型等于换评测基线**，旧数字不能直接沿用。
+
+@@ md
+## 5. 检索差 vs 生成差：归因决策树
+
+只看均值永远不知道该修哪层。归因只需要按顺序问三个问题：
+
+```text
+① gold 文档进 top-k 了吗？  ── 否 ──→ 检索差（改分块/embedding/query 改写）
+        └─ 是
+② 答案里有全部要点吗？      ── 否 ──→ 生成差（改 prompt/换模型/加引用约束）
+        └─ 是
+③ 每句话都有上下文依据吗？  ── 否 ──→ 忠实度差（拒答策略/降低温度/加校验）
+        └─ 是 ──→ 通过
+```
+
+这三类失败的**成本完全不同**：检索差要重建索引，生成差只需调 prompt，忠实度差涉及合规风险。
+混在一起报一个「RAG 准确率 67%」，等于什么也没说。
+
+@@ code
+def diagnose(row):
+    if row["recall"] == 0:
+        return "检索差"
+    if not row["kw_hit"]:
+        return "生成差"
+    if row["faith"] < 0.8:
+        return "忠实度差"
+    return "通过"
+
+
+rows = full["hybrid"]
+diag = [diagnose(r) for r in rows]
+table(
+    [
+        {"qid": r["qid"], "召回": f"{r['recall']:.2f}", "MRR": f"{r['mrr']:.2f}",
+         "要点": "✅" if r["kw_hit"] else "❌", "faith": f"{r['faith']:.2f}", "归因": d}
+        for r, d in zip(rows, diag)
+    ],
+    limit=12,
+)
+
+from collections import Counter
+
+counts = Counter(diag)
+print("\n归因分布：", dict(counts))
+print(f"→ 检索差 {counts['检索差']} 条（改索引），生成差 {counts['生成差']} 条（改 prompt/模型），忠实度差 {counts['忠实度差']} 条（改约束）")
+
+@@ code
+# 抽两个典型 case 看细节：一个检索失败、一个生成失败
+for want in ("检索差", "生成差"):
+    pick = next((r for r, d in zip(rows, diag) if d == want), None)
+    if not pick:
+        continue
+    print(f"\n=== {want} 示例 {pick['qid']} ===")
+    print("问题   :", pick["question"])
+    print("gold   :", pick["gold"])
+    print("检索到 :", pick["ids"])
+    print("答案   :", pick["answer"][:170])
+    missing = [w for w in next(c["answer_keywords"] for c in QA if c["qid"] == pick["qid"]) if w not in pick["answer"]]
+    print("缺要点 :", missing or "无")
+
+@@ md
+## 6. 瓶颈在生成：抽取式兜底的天花板
+
+看上面的数字会有一个反直觉结论：**召回几乎满分（R@4 ≈ 1.0），但要点命中率只有 25%~42%**。
+
+原因是 `extractive_answer()` 只做一件事：从检索到的片段里**挑字面最重合的句子拼起来**。
+它没有理解能力，所以：
+
+- 要点分散在两个段落 → 只挑到一段，关键数字漏掉；
+- 答案是否定句式（「禁止直接重启」）→ 挑到的是「重启」那句话，语义反了；
+- 要点是计算结论（净缺口 = 可用 + 在途 − 安全库存）→ 原文没有现成的句子，抽不出来。
+
+这正是 RAG 评测最重要的一条经验：**召回是必要条件，不是充分条件**。
+召回 100% 的 RAG 依然可以答得很差，因为生成层才是「把证据变成答案」的地方。
+
+改进顺序（按性价比）：
+1. 换真实 LLM 生成 + 强制引用（`[1][2]` 编号回溯）；
+2. 抽取式只作为**降级兜底**，并显式声明「以下为原文摘录」；
+3. 要点命中率单独进门禁，别用 recall 冒充答案质量。
+
+@@ code
+import json
+
+from agent_learning.config import ARTIFACTS_DIR as ADIR
+
+summary = FULL["hybrid"]
+card = {
+    "dimension": "RAG 质量",
+    "metrics": {
+        "recall@4": summary["R@4"],
+        "precision@4": summary["P@4"],
+        "mrr": summary["MRR"],
+        "ndcg@4": summary["nDCG"],
+        "answer_keyword_hit": summary["要点命中"],
+        "faithfulness": summary["faithfulness"],
+        "retrieval_fail": counts["检索差"],
+        "generation_fail": counts["生成差"],
+        "faith_fail": counts["忠实度差"],
+        "cases": len(rows),
+    },
+}
+target = ADIR / "eval" / "dashboard"
+target.mkdir(parents=True, exist_ok=True)
+(target / "06_03_rag_eval.json").write_text(json.dumps(card, ensure_ascii=False, indent=2), encoding="utf-8")
+print("评测卡片已写入：", target / "06_03_rag_eval.json")
+
+@@ md
+## 小结
+
+1. **RAG 评测必须分层**：检索层（`rerank=False`）看召回与排序，端到端（`rerank=True`）看答案质量，混为一谈就没法归因。
+2. **recall 和 precision 要成对报**，并且永远把 `k` 写进指标名；单独一个「准确率」在 RAG 里没有意义。
+3. **hybrid 不是默认最优**：小语料上 BM25 就够，架构优势要在语料规模和同义词密度上才会体现。
+4. **召回满分也会答错**：本节实测 R@4≈1.0 而要点命中仅 25%~42%，瓶颈在抽取式生成，不在检索。
+5. **归因决定修复成本**：检索差（重建索引）≫ 生成差（调 prompt）≫ 忠实度差（合规风险），必须分开统计。
+
+## 练习
+
+1. 把 `K` 从 4 改成 2 和 8，重跑三种模式，画出「R@k 与 P@k 随 k 变化」的双折线，说明该业务应该选哪个 k。
+2. 用 `rag.multi_query_search()` 替换 `INDEX.search()`，对 hybrid 再跑一遍，看要点命中率能提升多少，并解释提升来自召回还是来自重排。
+3. 给 `diagnose()` 增加第四类「答非所问（答案与问题词面重合 < 0.1）」，构造一条样本让它触发，并说明这一类该算检索问题还是生成问题。

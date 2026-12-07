@@ -1,0 +1,292 @@
+@@ md
+# 02_03 检索优化：Hybrid / Rerank / Query Rewrite / Multi-Query
+
+> **本章目标**：把「检索不准」这个模糊问题拆成四个可度量的手段，并给出**前后对比表 + 图**。
+> 四种手段都能在离线模式跑，真实向量/真实 reranker 只是替换实现。
+
+| 手段 | 解决什么 | 代价 |
+| --- | --- | --- |
+| Hybrid（BM25 + 向量 + RRF） | 向量只懂「语义相近」，不懂「型号/术语/编号」；关键词只懂字面，不懂同义 | 多一路检索 + 融合，延迟 ×1.5~2 |
+| Rerank（重排） | 召回阶段只看粗粒度相似度，top-k 里排序常错 | 每条候选过模型，成本 ×k |
+| Query Rewrite | 用户口语、缩写、错别字导致查不到 | 多一次 LLM 调用（离线用规则） |
+| Multi-Query | 单个 query 覆盖不到所有表述 | 检索次数 ×N，需去重融合 |
+
+**评估口径**（全部基于 `data.golden("rag_qa")` 的 12 道题）：
+
+- `recall@k`：金标文档有没有被召回（漏检是 RAG 的致命伤）；
+- `MRR`：第一个正确结果排第几（影响上下文顺序）；
+- `nDCG@k`：整体排序质量（位置越靠前权重越高）。
+@@ code
+from agent_learning import data
+from agent_learning.models import get_embeddings
+from agent_learning.nb import banner, section, table
+from agent_learning.rag import (
+    HybridIndex,
+    expand_query,
+    mrr,
+    multi_query_search,
+    ndcg_at_k,
+    precision_at_k,
+    recall_at_k,
+)
+
+banner("02_03 检索优化", "Hybrid / Rerank / Query Rewrite / Multi-Query 的量化对比")
+
+docs = data.load_documents()
+embeddings = get_embeddings()
+qa = data.golden("rag_qa")
+index = HybridIndex(docs=docs, embeddings=embeddings, chunk_size=500, chunk_overlap=80, strategy="recursive")
+print(f"语料 {len(docs)} 份文档 / {len(index.chunks)} 个 chunk；评测集 {len(qa)} 题")
+@@ code
+K = 4
+
+
+def score_run(searcher, questions=None, k=K):
+    """跑一遍评测集，返回 (指标均值, 逐题明细)。searcher(question) -> [Document]"""
+    questions = questions or qa
+    rows = []
+    for item in questions:
+        got = [d.metadata["doc_id"] for d in searcher(item["question"])]
+        rows.append(
+            {
+                "qid": item["qid"],
+                "recall": recall_at_k(got, item["gold_doc_ids"], k),
+                "precision": precision_at_k(got, item["gold_doc_ids"], k),
+                "mrr": mrr(got, item["gold_doc_ids"]),
+                "ndcg": ndcg_at_k(got, item["gold_doc_ids"], k),
+            }
+        )
+    summary = {
+        key: round(sum(r[key] for r in rows) / len(rows), 3)
+        for key in ("recall", "precision", "mrr", "ndcg")
+    }
+    return summary, rows
+
+
+def fmt(summary):
+    return {k: v for k, v in summary.items()}
+
+
+# 基线：三种检索模式（都关掉 rerank，先看融合本身的作用）
+baseline = {}
+for mode in ("vector", "bm25", "hybrid"):
+    baseline[mode], _ = score_run(lambda q, m=mode: index.search(q, k=K, mode=m, rerank=False))
+
+section("基线：三种检索模式 @k=4")
+table([{"mode": mode, **metrics} for mode, metrics in baseline.items()])
+@@ md
+## 1. Hybrid 为什么有效：RRF 不依赖分数尺度
+
+向量分数是余弦相似度（0~1，稠密），BM25 分数是无上界的稀疏值（本例 0~40+）。
+**不能直接相加**，也不能简单归一化（分布随 query 变化）。
+
+RRF（Reciprocal Rank Fusion，倒数排名融合）只使用**名次**：
+
+```
+score(doc) = Σ_over_rankers  1 / (k + rank_i(doc))        # 常规 k=60
+```
+
+它对分数尺度免疫，实现 5 行代码，是工业界默认的融合方式。
+
+下面手算一个例子：同一个 query，向量与 BM25 各自给出排名，看融合后谁上来了。
+@@ code
+query = "退款超过 50000 元需要谁审批？"
+vec_ranked = [d.metadata["doc_id"] + "#%d" % d.metadata["chunk_index"] for d in index.search(query, k=6, mode="vector", rerank=False)]
+lex_ranked = [d.metadata["doc_id"] + "#%d" % d.metadata["chunk_index"] for d in index.search(query, k=6, mode="bm25", rerank=False)]
+
+RRF_K = 60
+fused = {}
+for rank, key in enumerate(vec_ranked):
+    fused[key] = fused.get(key, 0.0) + 1.0 / (RRF_K + rank + 1)
+for rank, key in enumerate(lex_ranked):
+    fused[key] = fused.get(key, 0.0) + 1.0 / (RRF_K + rank + 1)
+
+rows = []
+for rank in range(6):
+    key_v = vec_ranked[rank] if rank < len(vec_ranked) else "-"
+    key_l = lex_ranked[rank] if rank < len(lex_ranked) else "-"
+    rows.append({"rank": rank + 1, "vector": key_v, "bm25": key_l,
+                 "fused_score(v)": round(fused.get(key_v, 0.0), 5), "fused_score(l)": round(fused.get(key_l, 0.0), 5)})
+table(rows)
+
+merged = sorted(fused.items(), key=lambda kv: -kv[1])[:5]
+print("\n融合后 top-5：")
+for key, score in merged:
+    print(f"  {key:<28} {score:.5f}")
+print("\n一份文档若两路都排得靠前，得分叠加；只在单路出现的，分数被稀释 —— 这就是 RRF 的『共识』机制。")
+@@ md
+## 2. Rerank：召回可以便宜，排序必须准
+
+两阶段检索是工业标准：**召回要快（粗排），排序要准（精排）**。
+
+- 粗排：向量 / BM25 / hybrid，从几千条里捞 20~100 条；
+- 精排（rerank）：用更强的模型对候选逐一打分，取 top-k 给 LLM。
+
+本库的 `rag.rerank_documents()` 是**规则重排**（查询词覆盖度 + 标题命中 + 完全匹配 + 长度惩罚），
+生产里换成 `bge-reranker` / Cohere Rerank 即可，接口一致。
+
+> ⚠️ 注意：规则重排不是万能的。下面会看到它在某些配置上**让指标下降**——
+> 因为它把 BM25 的强信号也一起打散了。这种「负优化」必须用评测集发现，而不是靠直觉。
+@@ code
+rows = []
+for strategy in ("recursive", "by_heading"):
+    idx = index if strategy == "recursive" else HybridIndex(
+        docs=docs, embeddings=embeddings, chunk_size=500, chunk_overlap=80, strategy=strategy
+    )
+    for mode in ("vector", "hybrid"):
+        raw, _ = score_run(lambda q, m=mode, i=idx: i.search(q, k=K, mode=m, rerank=False))
+        rr, _ = score_run(lambda q, m=mode, i=idx: i.search(q, k=K, mode=m, rerank=True))
+        rows.append(
+            {
+                "corpus": strategy,
+                "mode": mode,
+                "recall(前)": raw["recall"], "recall(后)": rr["recall"],
+                "mrr(前)": raw["mrr"], "mrr(后)": rr["mrr"],
+                "ndcg(前)": raw["ndcg"], "ndcg(后)": rr["ndcg"],
+            }
+        )
+section("Rerank 前后对比（@k=4）")
+table(rows)
+print("\n结论要具体看行：recursive+hybrid 上规则重排把 nDCG 拉低了（打散了 BM25 名次）；")
+print("by_heading+vector 上则略有提升 —— 重排是否有效，取决于『粗排信号是否已经足够强』。")
+@@ md
+## 3. Query Rewrite / Multi-Query：把用户的话变得「可检索」
+
+用户说「退钱」「卡住了」「谁签字」，文档写的是「退款」「滞留」「审批」。词面完全对不上，BM25 直接 0 分，
+向量（尤其离线哈希向量）也很难救。
+
+两条路：
+
+1. **规则/词典改写**：`rag.SYNONYMS` 里的同义词替换（离线可用、可解释、零延迟）；
+2. **LLM 改写**：让模型输出 3 个不同表述（在线首选，能处理长句/指代）。
+
+`expand_query()` 返回 1~3 个变体；`multi_query_search()` 对每个变体检索后去重合并。
+@@ code
+for q in ("退款超过 50000 元需要谁审批？", "物流滞留怎么处理", "插单生产要满足什么条件？"):
+    print(f"{q}\n  → {expand_query(q)}")
+
+single, _ = score_run(lambda q: index.search(q, k=K, mode="hybrid"))
+multi, _ = score_run(lambda q: multi_query_search(index, q, k=K, mode="hybrid"))
+section("单 query vs Multi-Query（@k=4）")
+table([{"config": "single-query", **single}, {"config": "multi-query", **multi}])
+print("\nMulti-Query 不一定涨点：变体多了，噪声也多了；它的价值主要在『口语化/同义词』问题上。")
+@@ md
+## 4. 难集验证：口语化 query 才是真实分布
+
+`rag_qa` 的 12 道题是**书面语**（几乎照抄文档措辞），所以各方案都能拿到高分——这叫**评测集泄漏式乐观**。
+真实用户会说「客户要退钱，五万以上找谁签字？」。
+
+下面自建 10 道**口语化**问题（金标文档与原文一致），专门测「词面不重合」时的鲁棒性。
+@@ code
+HARD = [
+    {"qid": "h1", "question": "客户要退钱，五万以上找谁签字？", "gold_doc_ids": ["SOP-REFUND-QUALITY", "SOP-ORDER-EXCEPTION"]},
+    {"qid": "h2", "question": "货物卡在路上好几天不动，多久算异常？", "gold_doc_ids": ["SOP-LOGISTICS-DELAY"]},
+    {"qid": "h3", "question": "大客户晚交货要赔多少钱？", "gold_doc_ids": ["SOP-SLA-POLICY"]},
+    {"qid": "h4", "question": "仓库可用量不够，缺口怎么算？", "gold_doc_ids": ["SOP-INVENTORY-SHORTAGE"]},
+    {"qid": "h5", "question": "产线报缺料停机，先干什么？", "gold_doc_ids": ["SOP-MES-ALARM"]},
+    {"qid": "h6", "question": "数据库连接池满了能重启吗？", "gold_doc_ids": ["RB-DB-POOL"]},
+    {"qid": "h7", "question": "缓存被淘汰很多 key，怎么看？", "gold_doc_ids": ["RB-REDIS-EVICT"]},
+    {"qid": "h8", "question": "容器反复重启被 OOM 杀掉，排查顺序？", "gold_doc_ids": ["RB-K8S-CRASHLOOP"]},
+    {"qid": "h9", "question": "消息堆积了，能直接改消费位点吗？", "gold_doc_ids": ["RB-MQ-BACKLOG"]},
+    {"qid": "h10", "question": "退货补偿能给现金吗？", "gold_doc_ids": ["SOP-REFUND-QUALITY"]},
+]
+
+configs = {
+    "vector": lambda q: index.search(q, k=3, mode="vector", rerank=False),
+    "bm25": lambda q: index.search(q, k=3, mode="bm25", rerank=False),
+    "hybrid": lambda q: index.search(q, k=3, mode="hybrid", rerank=False),
+    "hybrid+rerank": lambda q: index.search(q, k=3, mode="hybrid", rerank=True),
+    "multi-query": lambda q: multi_query_search(index, q, k=3, mode="hybrid"),
+}
+hard_scores = {}
+rows = []
+for name, searcher in configs.items():
+    summary, _ = score_run(searcher, questions=HARD, k=3)
+    hard_scores[name] = summary
+    rows.append({"config": name, **summary})
+section("口语化难集对比（@k=3）")
+table(rows)
+@@ code
+import matplotlib
+
+matplotlib.use("Agg")                      # 无显示环境必须用 Agg，否则 nbconvert 里可能卡住
+import matplotlib.pyplot as plt
+import pandas as pd
+
+from agent_learning.config import ARTIFACTS_DIR
+
+df = pd.DataFrame([{"config": name, **metrics} for name, metrics in hard_scores.items()])
+metrics_cols = ["recall", "mrr", "ndcg"]
+ax = df.set_index("config")[metrics_cols].plot(
+    kind="bar", figsize=(7.2, 3.4), ylim=(0, 1.0), rot=12, width=0.75,
+    color=["#4c72b0", "#dd8452", "#55a868"], edgecolor="white",
+)
+ax.set_title("Retrieval quality on colloquial queries (k=3)", fontsize=10)
+ax.set_ylabel("score")
+ax.set_xlabel("")
+ax.grid(axis="y", linestyle=":", alpha=0.5)
+ax.legend(["recall@3", "MRR", "nDCG@3"], fontsize=8, loc="lower right")
+plt.tight_layout()
+
+out_png = ARTIFACTS_DIR / "ch02_retrieval_eval.png"
+plt.savefig(out_png, dpi=130)
+plt.close()
+
+from IPython.display import Image, display
+
+display(Image(filename=str(out_png)))          # Agg 后端不自动显示，显式嵌入图片
+
+print(f"图已保存：{out_png.name}")
+best = df.sort_values(["mrr", "recall"], ascending=False).iloc[0]
+print(f"难集上 MRR 最高：{best['config']}（MRR={best['mrr']}, recall@3={best['recall']}）")
+@@ md
+## 5. 怎么读这两张表（用真实数字，别用期待值）
+
+先看**书面语评测集（rag_qa，k=4）**：`bm25` 和 `hybrid` 都已接近满分（recall 1.0、nDCG 0.99/1.0），
+`vector` 略低（recall 0.958、nDCG 0.937）——**混合检索的收益是 +4.2 个点召回、+5.6 个点 nDCG**，
+这点差距在 12 道题上其实就是「多命中半道题」，不要过度解读。
+
+再看**口语化难集（k=3）**，数字会说话：
+
+| 配置 | recall@3 | MRR | 读法 |
+| --- | --- | --- | --- |
+| `vector` | 0.85 | 0.733 | 召回最高，但排序不是最好 |
+| `bm25` | 0.70 | 0.633 | 口语化改写后词面对不上，明显掉 |
+| `hybrid` | 0.75 | 0.683 | 介于两者之间：**RRF 把弱的那一路也平均进来了** |
+| `hybrid+rerank` | 0.75 | 0.80 | 召回不变、排序显著变好 |
+| `multi-query` | 0.75 | 0.80 | 同上：改写扩大候选，融合改善排序 |
+
+**三个必须承认的事实**：
+
+1. **hybrid 在难集上没有赢过 vector**。原因很具体：离线 `HashingEmbeddings` 本身就是词面哈希，
+   和 BM25 高度同源，两路「共识」价值低，融合反而稀释了强信号。
+   换成真实语义向量（`text-embedding-3-small`）后，向量与 BM25 的互补性才会显现——
+   **但这一点必须在你自己的语料上复测，不能照搬结论**。
+2. **rerank 与 multi-query 改善的是排序（MRR），不是召回**：recall 仍是 0.75，MRR 从 0.683 到 0.80。
+   如果业务痛点是「查不到」，重排救不了；要改切分、改 Embedding、加多路召回。
+3. **12 题 + 10 题的样本量都不足以下结论**。本节的目的是让你亲眼看到「同一套方法在不同集上结论会翻转」，
+   从而建立「先建评测集、再优化」的顺序。
+
+**工程建议（按性价比排序）**：
+
+1. 先做 **hybrid**：改动最小，对「型号/SKU/告警号/术语」类查询稳赚，但要用真实 embedding 复测；
+2. 再加 **rerank**：候选 20~50 条时收益最大；要用真实 cross-encoder，并盯住 P99 延迟；
+3. **Query Rewrite 用 LLM**：规则词典只能覆盖已知同义词，LLM 能处理长句与指代（成本 +1 次调用）；
+4. **Multi-Query 谨慎用**：变体数量与噪声成正比，必须配去重与融合，且要用评测集证明它真的涨点。
+
+> 所有优化都必须回答一个问题：**它在你的评测集上，涨了多少 recall / MRR，代价是多少延迟与成本**。
+> 没有评测的「优化」只是改代码。
+@@ md
+## 小结
+
+1. **Hybrid 的收益取决于「两路是否互补」**：RRF 只看名次、对分数尺度免疫，实现只有 5 行；但本例离线哈希向量与 BM25 同源，难集上 `hybrid`（MRR 0.683）并没有跑赢 `vector`（0.733）——换真实语义向量后必须重新验证。
+2. **Rerank 不是银弹**：本例的规则重排在某些配置上让 nDCG 下降（recursive+hybrid：0.993→0.946），但在难集上把 MRR 从 0.683 抬到 0.80；两阶段检索的价值取决于「粗排是否已足够强」与「精排模型是否真的更强」。
+3. **评测集质量决定结论质量**：书面语评测集会被「词面匹配」刷到接近满分（三个模式都 ~1.0），掩盖真实差异；必须自建口语化难集。
+4. **改写与多查询本质是「扩大召回面」**：它们提高召回上限，也同步放大噪声；本例它们改善的是排序（MRR 0.80），召回仍是 0.75。
+5. **优化要算 ROI**：`+0.12 MRR` 换来 `+300ms P99` 是否值得，是业务问题，不是技术问题（见 `06_06`）。
+
+## 练习
+
+1. 把 `K` 从 4 改成 2 和 8，重跑全部配置，画出「k — recall / MRR」曲线，说明 k 增大时哪个指标先饱和。
+2. 用 `get_model()` + 结构化输出实现一个 **LLM Query Rewrite**（输出 3 个变体），在离线模式用 `FakeChatModel(script=[...])` 模拟，验证 `multi_query_search` 的接口不变。
+3. 把 `rerank_documents` 换成「BM25 分数 + 向量分数加权」的自定义重排，在难集上对比规则重排，找出哪种加权更稳（提示：权重随 query 长度变化）。

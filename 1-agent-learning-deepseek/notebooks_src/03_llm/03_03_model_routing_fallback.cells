@@ -1,0 +1,458 @@
+@@ md
+# 03_03 模型路由与降级：把「一组模型」用成「一个模型」
+
+> 前两节我们学会了接模型、拿结构化输出。这一节解决：**哪个请求该走哪个模型**。
+
+一个真实的中台每天有几百万次调用，任务差别巨大：
+
+- 「工单打标签」：输入 300 token，要结构化，延迟必须 <800ms → 用最便宜的够用模型；
+- 「财报对比推理」：要 5 步推理，错一个数就是事故 → 用推理档；
+- 「SOP 长文摘要」：输入 18 万 token → 只有百万上下文的模型接得住；
+- 「内网日志分析」：数据不能出域 → 只能本地 Ollama。
+
+如果全部走 `claude-sonnet-4-5`，成本约 \$105/万次；路由之后同样的活能压到 \$10 以内。
+**路由不是优化，是成本结构的重排。**
+
+本节四件事：
+
+1. 写一个 `route(task)` 决策函数，并且每条决策都给出理由；
+2. `ModelFallbackMiddleware` 真实构造与触发条件；
+3. 灰度发布：按比例分流 + 指标对比 + 回滚判据；
+4. 把决策写进 trace，让「为什么走贵模型」可复盘。
+
+@@ code
+import hashlib
+import json
+import random
+import time
+import unicodedata
+
+from agent_learning.models import MODEL_CATALOG, get_model
+from agent_learning.nb import banner, section
+from agent_learning.tokens import estimate_cost
+
+banner("03_03 模型路由与降级", "按任务/成本/长度路由 → Fallback → 灰度 → 可观测")
+
+
+def _w(text) -> int:
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in str(text))
+
+
+def grid(rows: list[dict], columns=None, limit: int = 12) -> None:
+    """按显示宽度对齐的表格（本 Notebook 局部工具）。"""
+    cols = list(columns or rows[0].keys())
+    width = {c: max(_w(c), max(_w(r.get(c, "")) for r in rows[:limit])) for c in cols}
+
+    def line(values) -> str:
+        return "  ".join(str(v) + " " * (width[c] - _w(v)) for c, v in zip(cols, values))
+
+    print(line(cols))
+    print("  ".join("-" * width[c] for c in cols))
+    for row in rows[:limit]:
+        print(line([row.get(c, "") for c in row]))
+
+
+@@ md
+## 1. 路由决策的契约：先定「输出什么」，再定「怎么判」
+
+工业界的路由有三类信号，可靠性和实现成本正好相反：
+
+| 信号 | 例子 | 可靠性 | 成本 | 适用 |
+| --- | --- | --- | --- | --- |
+| **规则**（元数据） | 任务类型、token 数、租户等级、是否私有化 | 高（确定性） | 零 | **默认从这里开始** |
+| **分类器**（小模型） | 用 8B 模型判「这题难不难」 | 中 | 一次小模型调用 | 规则分不开的灰区 |
+| **置信度**（模型自评） | 模型输出 `confidence` 字段，低于阈值升级 | 低（模型普遍过度自信） | 零 | 只做辅助，不做主判据 |
+
+**铁律：能用元数据判的，绝不调模型判。** 为了省一次调用而多调一次模型，是路由最常见的自欺。
+
+决策函数必须返回一个**结构化决策对象**（不是裸模型名），因为下游要用它做日志、做成本归因、做 fallback：
+
+```python
+{"model": "gpt-4.1-mini", "reason": "结构化+低延迟", "fallback": ["deepseek-chat"], "cost": 0.00095}
+```
+
+@@ code
+from typing import Any
+
+# 每个模型挂了之后按顺序尝试的备用模型（链的终点尽量是便宜且稳定的）
+FALLBACK_CHAIN: dict[str, list[str]] = {
+    "gpt-4.1-mini": ["deepseek-chat"],
+    "gpt-4.1": ["gpt-4.1-mini", "deepseek-chat"],
+    "claude-sonnet-4-5": ["gpt-4.1-mini"],
+    "gemini-2.5-flash": ["gpt-4.1-mini"],
+    "deepseek-chat": ["gpt-4.1-mini"],
+    "deepseek-reasoner": ["deepseek-chat"],
+    "qwen3:8b": [],  # 本地模型没有等价备份，只能降级返回兜底话术
+}
+
+
+def _cost(model: str, in_tokens: int, out_tokens: int = 500) -> float:
+    spec = MODEL_CATALOG[model]
+    return estimate_cost(in_tokens, out_tokens, spec["input"], spec["output"])
+
+
+def route(task: dict[str, Any]) -> dict[str, Any]:
+    """路由主函数：先淘汰（硬约束），再择优（成本），每条决策必带 reason。"""
+    tokens, kind, sla = task["tokens"], task["kind"], task.get("sla_ms", 3000)
+
+    if task.get("private"):
+        model, reason = "qwen3:8b", "数据不出域 → 只能本地部署"
+    elif tokens > 128_000:
+        model, reason = "gemini-2.5-flash", "输入超 128k → 百万上下文档"
+    elif kind == "reason":
+        model, reason = "deepseek-reasoner", "多步推理 → 推理档"
+    elif kind in {"classify", "extract"} and sla < 800:
+        model, reason = "gpt-4.1-mini", "结构化 + 低延迟 → 均衡档"
+    elif kind in {"classify", "extract"}:
+        model, reason = "deepseek-chat", "结构化但延迟宽松 → 省成本"
+    elif tokens < 4_000:
+        model, reason = "deepseek-chat", "短输入生成 → 最便宜的够用"
+    else:
+        model, reason = "gpt-4.1-mini", "长输入生成 → 均衡档"
+
+    cost = _cost(model, tokens)
+    budget = task.get("budget_usd")
+    if budget is not None and cost > budget:  # 预算护栏：超标就降级（03_04 会更系统）
+        model, reason = "deepseek-chat", f"单次 {cost:.5f}$ 超预算 {budget:.5f}$ → 强制降档"
+        cost = _cost(model, tokens)
+
+    return {"model": model, "reason": reason, "fallback": FALLBACK_CHAIN[model], "cost": cost}
+
+
+@@ code
+section("1.1 六个真实业务任务的路由决策")
+
+tasks = [
+    {"name": "工单意图分类", "kind": "classify", "tokens": 300, "sla_ms": 500},
+    {"name": "订单字段抽取", "kind": "extract", "tokens": 1_800, "sla_ms": 2000},
+    {"name": "售后邮件起草", "kind": "generate", "tokens": 2_500, "sla_ms": 3000},
+    {"name": "SOP 长文摘要", "kind": "generate", "tokens": 180_000, "sla_ms": 8000},
+    {"name": "财报对比推理", "kind": "reason", "tokens": 12_000, "sla_ms": 5000},
+    {"name": "内网故障日志", "kind": "extract", "tokens": 6_000, "sla_ms": 4000, "private": True},
+]
+
+rows, total_routed, total_premium = [], 0.0, 0.0
+for t in tasks:
+    d = route(t)
+    total_routed += d["cost"]
+    total_premium += _cost("claude-sonnet-4-5", t["tokens"])
+    rows.append({
+        "任务": t["name"],
+        "kind": t["kind"],
+        "tokens": t["tokens"],
+        "模型": d["model"],
+        "单次$": f'{d["cost"]:.5f}',
+        "fallback": "→".join(d["fallback"]) or "-",
+        "理由": d["reason"],
+    })
+grid(rows, columns=["任务", "kind", "tokens", "模型", "单次$", "fallback", "理由"])
+
+print(f"\n全走 claude-sonnet-4-5 : {total_premium:.5f}$")
+print(f"按决策路由后         : {total_routed:.5f}$")
+print(f"节省                 : {(1 - total_routed / total_premium) * 100:.1f}%（每次任务批）")
+
+@@ md
+### 阈值不是拍脑袋定的，是从单价表反推的
+
+| 阈值 | 取值 | 为什么是这个数 |
+| --- | --- | --- |
+| 上下文上限 | 128k | `deepseek-chat` 的硬上限；超了就必然切长上下文模型 |
+| 短输入分界 | 4k token | 4k 以下时输出成本占主导，贵模型的单价优势体现不出来 |
+| 延迟分界 | 800ms | 交互式场景的 TTFT 感知阈值；超过就该上快档 |
+| 预算护栏 | 单次 > 0.005\$ | 折合万次 \$50，超过就必须有人工确认 |
+
+关键点：**阈值要能被数字解释**。写 `tokens > 4000` 而不是 `tokens > LARGE`，
+半年后有人问「为什么是 4000」，你能指着单价表回答。
+
+@@ code
+section("1.2 同一任务、不同长度：决策怎么变")
+length_rows = []
+for tk in [200, 3_000, 20_000, 120_000, 150_000]:
+    d = route({"name": "订单字段抽取", "kind": "extract", "tokens": tk, "sla_ms": 2000})
+    length_rows.append({
+        "tokens": tk,
+        "模型": d["model"],
+        "单次$": f'{d["cost"]:.5f}',
+        "万次$": f'{d["cost"] * 10_000:.2f}',
+        "理由": d["reason"],
+    })
+grid(length_rows, columns=["tokens", "模型", "单次$", "万次$", "理由"])
+print(f"120k → 150k：token 只多 25%，单次成本从 {float(length_rows[3]['单次$']):.5f}$ 跳到 "
+      f"{float(length_rows[4]['单次$']):.5f}$（+{(float(length_rows[4]['单次$']) / float(length_rows[3]['单次$']) - 1) * 100:.0f}%）")
+print("而且 150k 时 deepseek 直接不可用（128k 硬上限）—— 换档是被迫的，不是优化")
+
+@@ md
+## 2. ModelFallbackMiddleware：主模型挂了，自动换备胎
+
+`ModelFallbackMiddleware` 是 LangChain 1.x 官方中间件，行为非常明确：
+
+```python
+from langchain.agents.middleware import ModelFallbackMiddleware
+ModelFallbackMiddleware(fallback_model_1, fallback_model_2, ...)
+```
+
+| 问题 | 答案 |
+| --- | --- |
+| **什么时候触发** | 主模型调用抛异常时（不只是 429，任何 `Exception`） |
+| **什么不触发** | `GraphBubbleUp`（`interrupt` 等 LangGraph 控制流），必须继续往上抛 |
+| **按什么顺序** | 先主模型 → 第 1 个 fallback → 第 2 个 …… 全部失败才抛**最后一个**异常 |
+| **一次请求会触发几次** | Agent 循环里每次 model call 都会走一遍，所以可能中途换模型 |
+| **切换后 state 会怎样** | 消息历史不动，只换模型实例；工具定义/绑定随 fallback 模型重新绑定 |
+
+> ⚠️ 生产要注意：fallback 模型可能**不支持主模型的某些能力**（比如主模型能做原生结构化输出，备胎只能 tool calling）。
+> 所以跨厂商 fallback 时，`response_format` / `bind_tools` 的写法要按最弱的那家来设计。
+
+@@ code
+from langchain.agents import create_agent
+from langchain.agents.middleware import ModelFallbackMiddleware
+from langchain_core.messages import HumanMessage
+
+from agent_learning.offline import FakeChatModel
+
+calls: list[str] = []
+
+
+class AuditedModel(FakeChatModel):
+    """记录每次被调用；primary 永远 429，用于观察中间件的切换轨迹。"""
+
+    model_name: str = "primary"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        calls.append(self.model_name)
+        if self.model_name == "primary":
+            raise RuntimeError("429 rate limit exceeded (primary)")
+        return super()._generate(messages, stop, run_manager, **kwargs)
+
+
+section("2.1 真实构造 ModelFallbackMiddleware，让主模型失败")
+primary = AuditedModel(model_name="primary", script=["主模型回答（不会出现）"])
+backup_a = AuditedModel(model_name="backup-a", script=["备用 A 的回答：已由 deepseek-chat 兜住"])
+mw = ModelFallbackMiddleware(backup_a)
+print("  中间件持有的 fallback 模型 :", [m.model_name for m in mw.models])
+
+agent = create_agent(primary, tools=None, middleware=[mw])
+res = agent.invoke({"messages": [HumanMessage("帮我查一下订单 SO20240512001")]})
+print("  调用轨迹 :", calls)
+print("  最终回答 :", res["messages"][-1].content)
+
+@@ code
+section("2.2 多级 fallback：A 也挂了才轮到 B；全挂才算真失败")
+
+calls.clear()
+
+
+class DeadModel(FakeChatModel):
+    """永远失败的模型。"""
+
+    model_name: str = "dead"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        calls.append(self.model_name)
+        raise RuntimeError(f"503 service unavailable ({self.model_name})")
+
+
+class RecordingModel(FakeChatModel):
+    """成功但会被记录进来的模型。"""
+
+    model_name: str = "recorder"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        calls.append(self.model_name)
+        return super()._generate(messages, stop, run_manager, **kwargs)
+
+
+backup_b = RecordingModel(model_name="backup-b", script=["备用 B 的回答：最后一层兜底"])
+mw2 = ModelFallbackMiddleware(DeadModel(model_name="backup-a"), backup_b)
+agent2 = create_agent(DeadModel(model_name="primary"), middleware=[mw2])
+res2 = agent2.invoke({"messages": [HumanMessage("继续处理")]})
+print("  三层链轨迹 :", calls)
+print("  最终回答   :", res2["messages"][-1].content)
+
+section("2.3 全链失败：异常必须上抛（这时该走业务兜底，不是无限重试）")
+calls.clear()
+mw3 = ModelFallbackMiddleware(DeadModel(model_name="backup-a"))
+agent3 = create_agent(DeadModel(model_name="primary"), middleware=[mw3])
+try:
+    agent3.invoke({"messages": [HumanMessage("再来一次")]})
+except RuntimeError as exc:
+    print("  捕获 :", exc)
+    print("  轨迹 :", calls, "→ 3 个模型全挂，应该给用户兜底话术 + 触发告警")
+
+@@ md
+## 3. 灰度发布：新模型先尝 10% 的流量
+
+换模型和发版一样危险：你不知道新模型在某类长尾 case 上会不会更差。灰度解决这个问题：
+
+```
+用户请求 → 分流器（hash(user_id) % 100 < canary_pct ? 新版 : 老版）→ 打标 → 指标分组统计 → 决策
+```
+
+**为什么用 `hash(user_id)` 而不是 `random()`**：
+`random()` 会让**同一个用户**在多次请求间反复横跳，会话上下文断裂、指标被污染；
+哈希分桶保证「同一用户永远落同一组」（粘性），指标才可比。
+
+| 决策 | 依据 |
+| --- | --- |
+| 放量 10% → 50% | 质量差 ≤1pt、错误率不升、p95 不劣化 |
+| 保持 10% | 质量差 1~2pt，但成本显著下降 → 继续观察 |
+| 回滚 | 质量差 >2pt，或错误率翻倍，或出现**同类 case 的重复失败** |
+
+@@ code
+class GrayRouter:
+    """按用户 ID 哈希分桶的灰度分流器（粘性 + 可复现）。"""
+
+    def __init__(self, baseline: str, canary: str, canary_pct: int = 10) -> None:
+        self.baseline = baseline
+        self.canary = canary
+        self.canary_pct = canary_pct
+
+    def bucket(self, user_id: str) -> int:
+        digest = hashlib.sha256(user_id.encode("utf-8")).hexdigest()
+        return int(digest[:8], 16) % 100
+
+    def pick(self, user_id: str) -> str:
+        return self.canary if self.bucket(user_id) < self.canary_pct else self.baseline
+
+
+section("3.1 1000 个用户的分流比例与粘性")
+router = GrayRouter("gpt-4.1-mini", "deepseek-chat", canary_pct=10)
+users = [f"U-{i:04d}" for i in range(1000)]
+groups = [router.pick(u) for u in users]
+canary_ratio = groups.count("deepseek-chat") / len(groups)
+sticky = all(router.pick(u) == g for u, g in zip(users, groups))
+
+print(f"  canary 占比 : {canary_ratio:.1%}（目标 10%）")
+print(f"  粘性（同一用户多次请求落同组）: {sticky}")
+print(f"  50% 灰度时的实际占比 : {sum(router.bucket(u) < 50 for u in users) / 1000:.1%}")
+
+@@ code
+section("3.2 灰度指标对比：成本降了，质量掉了，放不放量？")
+random.seed(7)
+
+BASELINE_METRICS = {"quality": 0.912, "p95_ms": 1_820, "err_rate": 0.008, "cost": 0.00120}
+CANARY_METRICS = {"quality": 0.884, "p95_ms": 1_120, "err_rate": 0.011, "cost": 0.00049}
+
+rows = []
+for name, m in [("baseline gpt-4.1-mini", BASELINE_METRICS), ("canary deepseek-chat", CANARY_METRICS)]:
+    rows.append({
+        "分组": name,
+        "准确率": f'{m["quality"]:.1%}',
+        "p95": f'{m["p95_ms"]}ms',
+        "错误率": f'{m["err_rate"]:.2%}',
+        "单次$": f'{m["cost"]:.5f}',
+    })
+grid(rows, columns=["分组", "准确率", "p95", "错误率", "单次$"])
+
+dq = CANARY_METRICS["quality"] - BASELINE_METRICS["quality"]
+print(f"\n  质量差 : {dq * 100:+.1f}pt   延迟 : {(CANARY_METRICS['p95_ms'] / BASELINE_METRICS['p95_ms'] - 1) * 100:+.0f}%   "
+      f"成本 : {(CANARY_METRICS['cost'] / BASELINE_METRICS['cost'] - 1) * 100:+.0f}%")
+print(f"  判定   : 质量掉 {abs(dq) * 100:.1f}pt 超过 1pt 门禁 → **不放量**，先优化 canary 的 prompt/示例")
+
+@@ md
+**灰度的三个坑**（比代码更重要）：
+
+1. **会话粘性**：多轮对话必须在同一模型上跑完，否则上下文的「风格」会突变。所以分流键是 `session_id`，
+   不是 `request_id`。
+2. **指标污染**：灰度期间**绝对不要**同时改 prompt。一次只动一个变量，否则你无法归因。
+3. **回滚开关要预演**：`canary_pct = 0` 是回滚，但它要能在 **30 秒内**生效（配置中心/环境变量），
+   不能靠发版。发版回滚需要 10 分钟，那时事故已经结束了。
+
+@@ md
+## 4. 路由决策必须写进 trace：为「为什么走贵模型」留证据
+
+没有日志的路由等于黑盒。一条可复盘的路由日志至少要有：
+
+| 字段 | 为什么需要 |
+| --- | --- |
+| `trace_id` / `session_id` | 串起一次请求的所有决策 |
+| `task` / `tokens` | 回放当时的输入特征 |
+| `model` / `reason` | 回答「为什么是这个模型」 |
+| `fallback_used` | 有多少请求其实走的是备胎（质量评估时必须分开看） |
+| `latency_ms` / `cost` | 成本与性能归因 |
+| `ok` | 失败率按模型聚合 |
+
+有了这些，你才能回答三个老板一定会问的问题：
+**这个月钱花在哪了？为什么这个请求用了贵模型？换模型后哪些 case 变差了？**
+
+@@ code
+class RouteLogger:
+    """极简路由日志：结构化写 + 按模型聚合复盘。"""
+
+    def __init__(self) -> None:
+        self.entries: list[dict] = []
+
+    def log(self, task, decision, latency_ms, ok=True, fallback_used=False):
+        self.entries.append({
+            "task": task["name"], "tokens": task["tokens"], "model": decision["model"],
+            "reason": decision["reason"], "latency_ms": latency_ms,
+            "cost": round(decision["cost"], 6), "ok": ok, "fallback": fallback_used,
+        })
+
+    def summary(self) -> list[dict]:
+        out = []
+        for model in {e["model"] for e in self.entries}:
+            group = [e for e in self.entries if e["model"] == model]
+            lat = sorted(e["latency_ms"] for e in group)
+            out.append({
+                "模型": model,
+                "次数": len(group),
+                "tokens": sum(e["tokens"] for e in group),
+                "总成本$": f'{sum(e["cost"] for e in group):.5f}',
+                "p95": f'{lat[min(int(0.95 * (len(lat) - 1)), len(lat) - 1)]}ms',
+                "失败": sum(not e["ok"] for e in group),
+            })
+        return sorted(out, key=lambda r: -r["次数"])
+
+
+section("4.1 记录 30 次路由决策，再按模型聚合复盘")
+logger = RouteLogger()
+rng = random.Random(11)
+# 模拟延迟：不同档位的基础耗时 + 与输入长度相关的预填充耗时
+BASE_LATENCY = {"gpt-4.1-mini": 900, "deepseek-chat": 700, "deepseek-reasoner": 2_400,
+                "gemini-2.5-flash": 1_200, "qwen3:8b": 600}
+for i in range(30):
+    task = tasks[i % len(tasks)]
+    decision = route(task)
+    latency = BASE_LATENCY[decision["model"]] + task["tokens"] // 60 + rng.randint(0, 200)
+    logger.log(task, decision, latency, ok=rng.random() > 0.05, fallback_used=rng.random() < 0.08)
+
+grid(logger.summary(), columns=["模型", "次数", "tokens", "总成本$", "p95", "失败"])
+sample = logger.entries[0]
+print("\n单条日志样例 :", json.dumps(sample, ensure_ascii=False)[:180])
+print("落库后就能按 model/reason 聚合，回答「钱花在哪、为什么走贵模型」")
+
+@@ md
+## 工程结论
+
+| 决策点 | 推荐做法 | 反例 |
+| --- | --- | --- |
+| 路由主判据 | 元数据规则（任务类型/token/租户） | 先用 LLM 判难度再路由（多花一次调用） |
+| 决策对象 | 结构化 dict（model+reason+fallback+cost） | 只返回模型名字符串 |
+| 备胎策略 | 按「能力递减 + 成本递减」排链，链尾是最稳的便宜模型 | 主备都是同一家（一起挂） |
+| Fallback 触发 | 任意异常都切，`GraphBubbleUp` 除外 | 只处理 429，500 直接打给用户 |
+| 灰度分流 | `hash(session_id)` 粘性分桶 | `random()` 每个请求随机 |
+| 决策可观测 | 决策日志 + 按模型聚合 | 只看总账单 |
+
+三条最容易踩的坑：
+
+1. **路由后指标对不上**：因为把 `fallback_used` 的请求混在主模型里算了。必须分组统计。
+2. **备胎能力不匹配**：主模型用原生结构化输出，备胎只支持 tool calling，切过去直接报错。fallback 链路要按**能力下限**设计。
+3. **预算护栏砍掉了关键任务**：降级规则要带白名单（财务/审批类任务不降级），否则省钱省出事故。
+
+## 小结
+
+1. **路由的本质是成本结构重排**：同一批任务，全走 premium 是 \$X，路由后能到 \$0.1X —— 本例节省 **约 90%**。
+2. **优先用元数据判，不要为了省钱多调一次模型**；阈值必须能由单价表解释（128k / 4k / 800ms）。
+3. **`ModelFallbackMiddleware` 只在主模型抛异常时触发**（`GraphBubbleUp` 除外），按顺序尝试，全失败抛最后一个异常；
+   Agent 循环里可能中途换模型，所以备胎能力必须覆盖主模型用到的所有特性。
+4. **灰度用 `hash(session_id)` 做粘性分桶**，一次只改一个变量；回滚开关要能 30 秒内生效。
+5. **决策必须写进 trace**（model + reason + fallback_used + cost + latency），否则成本和质量都无法归因。
+
+## 练习
+
+1. 给 `route()` 加一个「租户等级」维度：`gold` 租户不允许降级到 `deepseek-chat`，`free` 租户强制走最便宜档。
+   思考：这会不会导致同一个任务在不同租户下质量不同？产品上怎么解释？
+2. 把 `GrayRouter` 改成支持**按任务类型**分流（分类任务先灰度，生成任务不动），
+   并说明为什么按任务类型分批灰度比一次性全量灰度更安全。
+3. 给 `RouteLogger` 加一个 `fallback_used` 的聚合视图：分别统计「主模型成功」与「走备胎成功」的准确率。
+   如果备胎准确率低 8pt，你会怎么调整 fallback 链？用本节的指标表给一个量化结论。

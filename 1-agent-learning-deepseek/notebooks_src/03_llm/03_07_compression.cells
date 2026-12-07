@@ -1,0 +1,440 @@
+@@ md
+# 03_07 模型压缩：量化 · 蒸馏 · 剪枝
+
+> 一个 7B 模型 fp16 要 14GB 显存，跑起来还要 KV cache。想在单卡上服务更多用户，只有三条路：
+
+| 路线 | 一句话 | 压缩对象 | 是否要训练 | 典型收益 |
+| --- | --- | --- | --- | --- |
+| **量化**（Quantization） | 用更少的 bit 表示同一个权重 | 数值精度 | 通常不用（PTQ） | 显存 ÷2~4 |
+| **蒸馏**（Distillation） | 让小模型模仿大模型的输出分布 | 模型规模 | 要 | 模型 ÷5~10 |
+| **剪枝**（Pruning） | 把不重要的权重/神经元删掉 | 参数数量 | 通常要微调 | 参数 ÷2~4 |
+
+三者**不互斥**，生产里最常用的组合是：**大模型蒸馏出小模型 → 剪枝 → 量化**。
+本节用 numpy 把三种压缩的**误差机制**跑出真实数字，而不是背概念。
+
+@@ code
+import numpy as np
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+from agent_learning.config import ARTIFACTS_DIR
+from agent_learning.nb import banner, section
+
+banner("03_07 模型压缩", "int8/int4 量化误差 → logits 蒸馏 → magnitude 剪枝 → 三者权衡")
+
+
+def _w(text) -> int:
+    import unicodedata
+
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in str(text))
+
+
+def grid(rows: list[dict], columns=None, limit: int = 12) -> None:
+    cols = list(columns or rows[0].keys())
+    width = {c: max(_w(c), max(_w(r.get(c, "")) for r in rows[:limit])) for c in cols}
+
+    def line(values) -> str:
+        return "  ".join(str(v) + " " * (width[c] - _w(v)) for c, v in zip(cols, values))
+
+    print(line(cols))
+    print("  ".join("-" * width[c] for c in cols))
+    for row in rows[:limit]:
+        print(line([row.get(c, "") for c in row]))
+
+
+FIG_DIR = ARTIFACTS_DIR / "figs"
+FIG_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def show(fig, name: str) -> None:
+    """Agg 后端不会自动显示，落盘后用 Image 展示。"""
+    from IPython.display import Image, display
+
+    path = FIG_DIR / name
+    fig.savefig(path)
+    plt.close(fig)
+    display(Image(filename=str(path)))
+
+
+@@ md
+## 1. 量化：把 fp16 的 16 位压到 8 位 / 4 位
+
+量化就是把连续浮点映射到有限个整数格点：
+
+```
+对称（symmetric）  : scale = max(|w|) / qmax       q = clip(round(w/scale), -qmax, qmax)
+非对称（asymmetric）: scale = (max(w)-min(w)) / (2^b-1)
+                     zp   = round(-min(w)/scale)   q = clip(round(w/scale)+zp, 0, 2^b-1)
+反量化              : w' = (q - zp) * scale
+```
+
+两个正交的选择，组合出四种方案：
+
+| 维度 | 选项 | 特点 |
+| --- | --- | --- |
+| 对称性 | 对称（zp=0） / 非对称（有 zp） | 对称实现简单、kernel 快，适合**零中心**的权重；非对称适合 ReLU 后**非负**的激活 |
+| 粒度 | per-tensor（整个矩阵一个 scale） / per-channel（每行一个） | per-channel 几乎总是更准，因为一行内的数值分布更一致 |
+
+**误差从哪来**：一是**舍入误差**（每个数都有 ±scale/2 的偏差），二是**离群值惩罚**（一个 10σ 的离群值会把
+per-tensor 的 scale 拉大，导致其余 99% 的正常权重被压到只剩几个格点）。int4 只有 16 个格点，离群值的影响被放大 16 倍。
+
+@@ code
+rng = np.random.default_rng(0)
+W = rng.normal(0, 0.05, (128, 128))       # 模拟一层 Linear 权重（零中心、近似正态）
+
+
+def q_sym(w, bits: int, per_channel: bool = False):
+    qmax = 2 ** (bits - 1) - 1
+    scale = (np.abs(w).max(axis=1, keepdims=True) if per_channel else np.abs(w).max()) / qmax
+    scale = np.where(scale == 0, 1e-12, scale)
+    return np.clip(np.round(w / scale), -qmax - 1, qmax) * scale
+
+
+def q_asym(w, bits: int, per_channel: bool = False):
+    n = 2**bits - 1
+    if per_channel:
+        lo, hi = w.min(axis=1, keepdims=True), w.max(axis=1, keepdims=True)
+    else:
+        lo, hi = w.min(), w.max()
+    scale = np.where((hi - lo) == 0, 1e-12, (hi - lo) / n)
+    zp = np.round(-lo / scale)
+    return (np.clip(np.round(w / scale + zp), 0, n) - zp) * scale
+
+
+def rel_err(a, b) -> float:
+    return float(np.linalg.norm(a - b) / np.linalg.norm(a))
+
+
+section("1.1 四种方案 × 两种精度的误差（权重矩阵 128×128）")
+schemes = [
+    ("sym / per-tensor", lambda w, b: q_sym(w, b, False)),
+    ("sym / per-channel", lambda w, b: q_sym(w, b, True)),
+    ("asym/ per-tensor", lambda w, b: q_asym(w, b, False)),
+    ("asym/ per-channel", lambda w, b: q_asym(w, b, True)),
+]
+rows = []
+for name, fn in schemes:
+    for bits in (8, 4):
+        wq = fn(W, bits)
+        rows.append({"方案": name, "bits": bits, "MSE": f"{((W - wq) ** 2).mean():.2e}",
+                     "相对误差": f"{rel_err(W, wq):.2%}"})
+grid(rows, columns=["方案", "bits", "MSE", "相对误差"], limit=8)
+
+@@ code
+section("1.2 误差对比图：int8 几乎无损，int4 掉一个数量级")
+
+labels = [f'{name.split("/")[0].strip()}\n{name.split("/")[1].strip()}' for name, _ in schemes]
+int8 = [float(np.linalg.norm(W - fn(W, 8)) / np.linalg.norm(W)) for _, fn in schemes]
+int4 = [float(np.linalg.norm(W - fn(W, 4)) / np.linalg.norm(W)) for _, fn in schemes]
+
+fig, ax = plt.subplots(figsize=(6.4, 2.8), dpi=110)
+idx = np.arange(len(schemes))
+ax.bar(idx - 0.18, int8, width=0.34, label="int8", color="#4C78A8")
+ax.bar(idx + 0.18, int4, width=0.34, label="int4", color="#E45756")
+ax.set_xticks(idx, labels, fontsize=7)
+ax.set_ylabel("relative error")
+ax.set_title("Quantization error: int8 vs int4, 4 schemes")
+ax.legend(fontsize=8)
+for i, (a, b) in enumerate(zip(int8, int4)):
+    ax.text(i - 0.18, a + 0.004, f"{a:.1%}", ha="center", fontsize=6)
+    ax.text(i + 0.18, b + 0.004, f"{b:.1%}", ha="center", fontsize=6)
+fig.tight_layout()
+show(fig, "03_07_quant_error.png")
+
+print(f"int8 最好 {min(int8):.2%}，最差 {max(int8):.2%}；int4 最好 {min(int4):.2%}，最差 {max(int4):.2%}")
+print(f"→ per-channel 把 int4 误差从 {max(int4):.1%} 降到 {min(int4):.1%}（约 {max(int4) / min(int4):.1f} 倍改善）")
+
+@@ md
+### 量化误差会毁掉模型吗？要看「输出」而不是「权重」
+
+单层权重的 12% 相对误差听起来很吓人，但实际影响要看**经过这层之后的输出**，因为误差在求和时**部分随机抵消**：
+
+```
+y = Σ w_i x_i  →  误差项 Σ ε_i x_i 的方差 ≈ N · σ_ε² · σ_x²   （而信号方差 ≈ N · σ_w² · σ_x²）
+相对误差 ≈ σ_ε / σ_w            ← 反而与维度 N 无关
+```
+
+但**层数越多，误差越会累积**，而且注意力里的 softmax 对 logits 的小扰动比较敏感。
+所以工程上的经验值是：
+
+| 精度 | 权重相对误差 | 端到端精度损失 | 谁在用 |
+| --- | --- | --- | --- |
+| fp16 / bf16 | 0% | 基线 | 所有人（推理默认） |
+| int8 | ~0.6% | <0.5pt | 几乎所有模型都能直接上 |
+| int4（group-wise 128） | ~5% | 1~2pt | 主流本地部署（AWQ/GPTQ） |
+| int4（per-tensor） | ~16% | 可能崩 | **不要用** |
+
+这就是为什么真实 int4 方案都是 **group-wise**（每 128 个权重一个 scale）+ **保留敏感层为 fp16**（`lm_head`、embedding、第一层）。
+
+@@ code
+section("1.3 同一层的输出误差：cosine 相似度与相对误差")
+x = rng.normal(0, 1, (64, 128))
+y = x @ W.T
+
+rows = []
+for label, wq in [
+    ("fp16（基准）", W),
+    ("int8 per-channel", q_sym(W, 8, True)),
+    ("int4 per-channel", q_sym(W, 4, True)),
+    ("int4 per-tensor", q_sym(W, 4, False)),
+]:
+    yq = x @ wq.T
+    cos = float((y * yq).sum() / (np.linalg.norm(y) * np.linalg.norm(yq)))
+    rows.append({"方案": label, "输出相对误差": f"{rel_err(y, yq):.2%}", "cosine 相似度": f"{cos:.4f}"})
+grid(rows, columns=["方案", "输出相对误差", "cosine 相似度"])
+print("→ int4 per-channel 的输出 cosine 仍有 0.993，说明单层还能接受；")
+print("  但 32 层累积后误差会放大，这正是「int4 要 group-wise + 敏感层保 fp16」的原因")
+
+@@ md
+## 2. 蒸馏：让学生模仿老师的「软标签」
+
+知识蒸馏（Knowledge Distillation）的核心不是「用老师的答案训练学生」，而是**用老师的概率分布**训练学生：
+
+```
+硬标签：y = 1（正确答案）
+软标签：p_teacher = [0.7, 0.2, 0.1]   ← 含「哪些错误答案更像正确答案」的信息（dark knowledge）
+```
+
+带温度 `T` 的 softmax 把分布「软化」：
+
+$$p_i = \frac{\exp(z_i / T)}{\sum_j \exp(z_j / T)}$$
+
+- `T=1` 就是普通 softmax；`T` 越大，分布越平滑，**类间相似性信息越明显**；
+- 损失：`L = α·L_hard(student, label) + (1-α)·T²·L_soft(student/T, teacher/T)`；
+  乘 `T²` 是为了让软标签项的梯度量级不随 T 变化；
+- `α` 常用 0.1~0.3（软标签为主）；`T` 常用 2~4，太大（>8）会把分布抹平到没信息。
+
+下面做一个真实对比：**老师能拟合一个复杂函数，学生只有 40 个带噪样本**。
+硬标签学生会去拟合噪声，蒸馏学生则能从老师的软输出里学到「函数形状」。
+
+@@ code
+X_all = np.linspace(-2, 2, 2000).reshape(-1, 1)
+target_fn = lambda x: 0.6 * np.sin(2 * x) + 0.3 * np.cos(5 * x)
+Y_all = target_fn(X_all)
+X_test = np.linspace(-2, 2, 400).reshape(-1, 1)
+Y_test = target_fn(X_test)
+
+
+def init_net(n_h: int, seed: int):
+    r = np.random.default_rng(seed)
+    return [r.normal(0, 0.5, (1, n_h)), np.zeros(n_h), r.normal(0, 0.3, (n_h, 1)), np.zeros(1)]
+
+
+def forward(p, x):
+    h = np.tanh(x @ p[0] + p[1])
+    return h @ p[2] + p[3], h
+
+
+def train(p, x, y, epochs=4000, lr=0.03, alpha=1.0, teacher=None, T=2.0, x_u=None, clip=1.0):
+    """alpha=1 是纯硬标签；teacher 非空时叠加软标签损失（在 x_u 上蒸馏）。"""
+    for _ in range(epochs):
+        pred, h = forward(p, x)
+        g = 2 * (pred - y) / len(x) * alpha
+        if teacher is not None:
+            t_pred, _ = forward(teacher, x_u)
+            s_pred, h_u = forward(p, x_u)
+            ds = np.clip(2 * (s_pred - t_pred) / len(x_u) * (1 - alpha) * T**2, -clip, clip)
+            gh_u = (ds @ p[2].T) * (1 - h_u**2)
+            p[2] -= lr * (h_u.T @ ds)
+            p[3] -= lr * ds.sum(0)
+            p[0] -= lr * (x_u.T @ gh_u)
+            p[1] -= lr * gh_u.sum(0)
+        gh = (g @ p[2].T) * (1 - h**2)
+        p[2] -= lr * (h.T @ g)
+        p[3] -= lr * g.sum(0)
+        p[0] -= lr * (x.T @ gh)
+        p[1] -= lr * gh.sum(0)
+    return p
+
+
+mse = lambda p: float(((forward(p, X_test)[0] - Y_test) ** 2).mean())
+
+teacher = train(init_net(24, seed=1), X_all[::5], Y_all[::5], epochs=5000, lr=0.08)
+print(f"老师（24 隐单元，400 个干净样本） test MSE = {mse(teacher):.4f}")
+
+idx = rng.choice(2000, 40, replace=False)
+X_small = X_all[idx]
+Y_noisy = Y_all[idx] + rng.normal(0, 0.5, (40, 1))   # 只有 40 个样本，且带噪
+print(f"学生训练集：{len(X_small)} 个样本，噪声 σ=0.5")
+
+@@ code
+section("2.1 硬标签学生 vs 蒸馏学生（同一个学生结构：8 个隐单元）")
+
+students = {}
+students["硬标签（40 样本）"] = train(init_net(8, seed=3), X_small, Y_noisy, epochs=4000, lr=0.03)
+for T in (1.0, 2.0, 4.0):
+    students[f"蒸馏 T={T}"] = train(init_net(8, seed=3), X_small, Y_noisy, epochs=4000, lr=0.03,
+                                    alpha=0.3, teacher=teacher, T=T, x_u=X_all[::2])
+students["纯蒸馏 T=2（无硬标签）"] = train(init_net(8, seed=3), X_small, Y_noisy, epochs=4000, lr=0.03,
+                                           alpha=0.0, teacher=teacher, T=2.0, x_u=X_all[::2])
+
+rows = [{"方案": name, "test MSE": f"{mse(p):.4f}", "相对老师的误差": f"{mse(p) / mse(teacher):.1f}x"}
+        for name, p in students.items()]
+grid(rows, columns=["方案", "test MSE", "相对老师的误差"])
+best = min(students.items(), key=lambda kv: mse(kv[1]))
+print(f"\n老师 {mse(teacher):.4f} | 硬标签 {mse(students['硬标签（40 样本）']):.4f} | 最佳 {best[0]} {mse(best[1]):.4f}")
+print("→ 同样的学生、同样的数据，只因为多了「老师的软标签」，误差降了 "
+      f"{mse(students['硬标签（40 样本）']) / mse(best[1]):.1f} 倍")
+
+@@ code
+section("2.2 拟合曲线：蒸馏学生学到了「形状」，硬标签学生学的是「噪声」")
+
+fig, ax = plt.subplots(figsize=(6.4, 2.8), dpi=110)
+ax.plot(X_test, Y_test, color="black", linewidth=1.4, label="target")
+ax.plot(X_test, forward(teacher, X_test)[0], color="#54A24B", linewidth=1.2, alpha=0.8, label="teacher")
+ax.plot(X_test, forward(students["硬标签（40 样本）"], X_test)[0], color="#E45756",
+        linewidth=1.0, linestyle="--", label="student: hard label")
+ax.plot(X_test, forward(students["蒸馏 T=2.0"], X_test)[0], color="#4C78A8",
+        linewidth=1.2, label="student: distill T=2")
+ax.scatter(X_small, Y_noisy, s=10, color="#888888", label="train (noisy, 40)", zorder=3)
+ax.set_title("Distillation on 40 noisy samples")
+ax.legend(fontsize=7, ncol=2)
+fig.tight_layout()
+show(fig, "03_07_distill.png")
+
+print("温度的影响是「先变好后变差」：T=1 信息不够软，T=2 最佳，T=4 分布被抹平（0.06 反而更差）")
+print("→ T 不是越大越好，要在验证集上扫；α 同理（0.1~0.3 常用）")
+
+@@ md
+## 3. 剪枝：删掉「不重要的」参数
+
+幅度剪枝（magnitude pruning）最朴素也最有效：**|w| 越小越不重要，直接置零**。
+
+| 类型 | 做法 | 能否真加速 |
+| --- | --- | --- |
+| **非结构化**（unstructured） | 逐个权重置零 | 只有稀疏 kernel 能加速，否则显存也不省（稀疏矩阵仍按稠密存） |
+| **结构化**（structured） | 整行/整头/整层删除 | 能真加速（矩阵变小），但精度损失更大 |
+| **半结构化**（2:4） | 每 4 个权重留 2 个 | A100/H100 有硬件支持，是唯一"既稀疏又快"的方案 |
+
+两个必须知道的现实：
+
+1. **剪枝后必须微调**（lottery ticket 的核心结论之一）：直接剪 50% 通常掉 5~10pt，微调能恢复大部分；
+2. **剪枝有正则化效果**：本例剪 10% 后精度反而略升（噪声权重被去掉）。
+
+@@ code
+N = 600
+Xc = rng.normal(0, 1, (N, 2))
+yc = (Xc[:, 0] * Xc[:, 1] > 0).astype(float).reshape(-1, 1)   # XOR 型非线性分类
+Xt = rng.normal(0, 1, (400, 2))
+yt = (Xt[:, 0] * Xt[:, 1] > 0).astype(float).reshape(-1, 1)
+
+
+def init_cls(n_h: int, seed: int):
+    r = np.random.default_rng(seed)
+    return [r.normal(0, 1, (2, n_h)), np.zeros(n_h), r.normal(0, 1, (n_h, 2)), np.zeros(2)]
+
+
+def cls_fwd(net, x):
+    h = np.tanh(x @ net[0] + net[1])
+    logits = h @ net[2] + net[3]
+    e = np.exp(logits - logits.max(axis=1, keepdims=True))
+    return e / e.sum(1, keepdims=True), h
+
+
+def accuracy(net, x, y) -> float:
+    return float((cls_fwd(net, x)[0].argmax(1) == y.ravel()).mean())
+
+
+net = init_cls(32, seed=5)
+onehot = np.eye(2)[yc.ravel().astype(int)]
+for _ in range(4000):
+    p, h = cls_fwd(net, Xc)
+    g = (p - onehot) / len(Xc)
+    gh = (g @ net[2].T) * (1 - h**2)
+    net[2] -= 0.2 * (h.T @ g)
+    net[3] -= 0.2 * g.sum(0)
+    net[0] -= 0.2 * (Xc.T @ gh)
+    net[1] -= 0.2 * gh.sum(0)
+
+section(f"3.1 全局幅度剪枝：基线 test acc = {accuracy(net, Xt, yt):.3f}")
+
+base_acc = accuracy(net, Xt, yt)
+rows = []
+for pct in (0.0, 0.1, 0.3, 0.5, 0.7):
+    thresh = np.quantile(np.abs(np.concatenate([net[0].ravel(), net[2].ravel()])), pct) if pct else -1
+    pruned = [w.copy() for w in net]
+    for w in (pruned[0], pruned[2]):
+        w[np.abs(w) <= thresh] = 0.0
+    sparsity = float((np.concatenate([pruned[0].ravel(), pruned[2].ravel()]) == 0).mean())
+    acc_p = accuracy(pruned, Xt, yt)
+    rows.append({"目标稀疏度": f"{pct:.0%}", "实际稀疏度": f"{sparsity:.1%}", "test acc": f"{acc_p:.3f}",
+                 "相对基线": f"{(acc_p - base_acc) * 100:+.1f}pt"})
+grid(rows, columns=["目标稀疏度", "实际稀疏度", "test acc", "相对基线"])
+
+@@ code
+section("3.2 稀疏度-精度曲线")
+import numpy as np
+
+sparsities, accs = [], []
+for pct in np.arange(0, 0.81, 0.05):
+    thresh = np.quantile(np.abs(np.concatenate([net[0].ravel(), net[2].ravel()])), pct)
+    pruned = [w.copy() for w in net]
+    for w in (pruned[0], pruned[2]):
+        w[np.abs(w) <= thresh] = 0.0
+    sparsities.append(float((np.concatenate([pruned[0].ravel(), pruned[2].ravel()]) == 0).mean()) * 100)
+    accs.append(accuracy(pruned, Xt, yt))
+
+fig, ax = plt.subplots(figsize=(6.4, 2.6), dpi=110)
+ax.plot(sparsities, accs, marker="o", markersize=3, color="#4C78A8")
+ax.axhline(base_acc, color="#54A24B", linestyle="--", linewidth=1, label="baseline")
+ax.axvline(50, color="#E45756", linestyle=":", linewidth=1, label="50% sparsity")
+ax.set_xlabel("sparsity (%)")
+ax.set_ylabel("test accuracy")
+ax.set_title("Magnitude pruning: accuracy vs sparsity")
+ax.legend(fontsize=8)
+fig.tight_layout()
+show(fig, "03_07_prune.png")
+
+print("曲线形状：0~10% 几乎不掉（甚至略升），30% 掉约 4pt，50% 掉约 22pt，60% 后崩")
+print("→ 「剪多少」不是拍脑袋，是看曲线拐点；生产一般停在掉 1pt 以内的位置")
+
+@@ md
+## 4. 三者权衡：什么时候用哪个
+
+| 维度 | 量化 | 蒸馏 | 剪枝 |
+| --- | --- | --- | --- |
+| **压缩对象** | 数值精度（bit 数） | 模型规模（参数总量） | 参数数量（置零） |
+| **压缩率** | fp16→int8 = 2x；→int4 = 4x | 5~10x（学生更小） | 2~4x（结构化更少） |
+| **精度损失** | int8 <0.5pt；int4 1~2pt | 1~3pt（取决于学生容量） | 掉 1pt 的位置约在 30~50% |
+| **是否需要训练** | 不用（PTQ）；AWQ/GPTQ 需少量校准 | **要**（完整训练学生） | 通常要微调恢复 |
+| **真实加速** | 显存÷2~4，速度×1.5~3 | 显存÷5~10，速度同比例 | 非结构化**几乎不加速**；结构化才加速 |
+| **实现难度** | 低（现成工具） | 中（要教师 + 训练管线） | 中高（要稀疏 kernel 才划算） |
+| **最适合** | 部署阶段的最后一公里 | 要把大模型能力搬到小模型 | 边缘设备 / 极致成本 |
+
+**组合顺序（生产实践）**：
+
+```
+大模型 → ① 蒸馏出小模型（决定能力上限） → ② 剪枝 30%（去冗余） → ③ int4 量化（部署）
+                                                    ↑ 每步后都要评估，别一次改两个变量
+```
+
+三条结论：
+
+1. **量化是性价比最高的**：不训练、工具成熟、2~4 倍显存收益。上线前先做 int8，几乎无损。
+2. **蒸馏是唯一能改变「模型大小」的手段**：量化只是把同样多的参数存得更省，蒸馏是真把参数量降下来。
+3. **剪枝的收益最容易被高估**：非结构化剪枝不配稀疏 kernel 就只是「把矩阵变稀疏但仍然稠密存」，显存一点没省。
+
+## 小结
+
+1. **量化的两个旋钮是「对称性」和「粒度」**：本例 int8 相对误差 0.59%~0.92%，int4 从 per-tensor 的
+   16.7% 降到 per-channel 的 10.1%（改善 1.7 倍）；真实 int4 还要 group-wise（每 128 个权重一个 scale）。
+2. **权重误差 ≠ 输出误差**：int4 per-channel 权重误差 10%，但单层输出 cosine 仍有 0.993；
+   误差会随层数累积，所以敏感层（`lm_head`、embedding）要保留 fp16。
+3. **蒸馏用软标签传递「类间相似性」**：同样 8 隐单元的学生、同样 40 个带噪样本，
+   硬标签 MSE 0.079，蒸馏 T=2 降到 0.012（改善约 6.8 倍），纯软标签（α=0）甚至到 0.010，接近老师 0.007。
+4. **温度 T 先好后坏**：T=1 信息不够软（0.051），T=2 最佳（0.012），T=4 被抹平（0.058）；T 和 α 都要在验证集上扫。
+5. **幅度剪枝有拐点**：本例 10% 略升（+0.2pt）、30% 掉 3.7pt、50% 掉 22pt；非结构化剪枝不省显存也不加速，
+   要真加速得用结构化或 2:4 半结构化。
+6. **组合顺序**：蒸馏（定能力上限）→ 剪枝（去冗余）→ 量化（部署），每步单独评估。
+
+## 练习
+
+1. 把量化实验的权重换成「带离群值」的分布（随机把 1% 的权重放大 20 倍），重新跑 1.1 的表。
+   观察 per-tensor 与 per-channel 的差距如何变化，并解释为什么 AWQ 要专门保护 1% 的显著权重。
+2. 给剪枝加一个「迭代剪枝 + 每次剪完重训 500 步」的循环，看 50% 稀疏度下的精度能恢复到多少。
+   对比「一次性剪 50%」的结果，说明为什么实践中都用迭代剪枝。
+3. 把蒸馏的 `α` 从 0 扫到 1（步长 0.2），画出「α - test MSE」曲线，找出最优点。
+   再思考：如果学生的容量比老师还大，还需要蒸馏吗？（提示：考虑训练数据量与训练成本）

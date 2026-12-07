@@ -1,0 +1,433 @@
+@@ md
+# 03_01 模型统一接入：一个入口，六家厂商
+
+> **第 3 章 · LLM 与模型工程**
+> 本章目标：把「调模型」从一次 API 调用，升级成可**选型、可切换、可度量、可部署**的工程能力。
+
+| 小节 | 主题 | 你会得到的产出 |
+| --- | --- | --- |
+| **03_01** | 统一接入 · 流式 · 多模态 · 错误超时 · 选型 | 一个跨厂商的模型接入层 |
+| 03_02 | Prompt 模板 · 结构化输出 · 解析重试 | 稳定的机器可读输出 |
+| 03_03 | 路由 · Fallback · 灰度 | 一组模型当一个模型用 |
+| 03_04 | Token · 成本 · 缓存 · 延迟 · 预算 | 可算账、可守住的成本模型 |
+| 03_05 | Ollama / vLLM / 容器化部署 | 一份能落地的部署方案 |
+| 03_06 | 微调：SFT / LoRA / QLoRA / DPO | 知道什么时候该微调、怎么微调 |
+| 03_07 | 量化 · 蒸馏 · 剪枝 | 用更少的显存跑同样的效果 |
+
+**本节要回答三个问题**：同一份代码怎么接六家模型？流式与多模态的消息长什么样？线上 429/超时/超长上下文该怎么兜？
+
+@@ code
+from agent_learning.config import settings
+from agent_learning.models import MODEL_CATALOG, describe, get_model
+from agent_learning.nb import banner, section
+from agent_learning.tokens import count_tokens, estimate_cost
+
+banner("03_01 模型统一接入", "init_chat_model / 流式 / 多模态 / 错误与超时 / 选型")
+print(describe(get_model(script=["[离线] 接入自检通过"])))
+
+count_tokens("预热分词器")  # 首次调用要加载词表，先预热，避免污染后面的耗时测量
+
+@@ md
+## 1. 统一接入的三条路
+
+调用 LLM 在生产里只有三种形态，选错第一条就会带来迁移成本：
+
+| 路线 | 写法 | 优点 | 代价 |
+| --- | --- | --- | --- |
+| **厂商 SDK** | `from openai import OpenAI` | 参数最全、新特性最先有 | 换厂商 = 重写调用层 |
+| **统一抽象层** ✅ | `init_chat_model("gpt-4.1-mini", model_provider="openai")` | 换模型只改一个字符串；统一 `invoke/stream/bind_tools` | 极新的厂商参数要透传 |
+| **OpenAI 兼容端点** | 任意兼容服务 + `base_url` | 私有化/自托管（vLLM、SGLang、Ollama、DashScope）都走这套 | 兼容层不保证 100% 行为一致 |
+
+`init_chat_model(model, model_provider=...)` 返回的是**统一的 `BaseChatModel`**：
+`invoke / stream / batch / bind_tools / with_structured_output` 这几个接口对所有厂商一致。
+
+### 六家厂商的参数差异（最容易踩的地方）
+
+| 厂商 | `model_provider` | 认证环境变量 | 端点 | 特有参数 | 坑 |
+| --- | --- | --- | --- | --- | --- |
+| OpenAI | `openai` | `OPENAI_API_KEY` | `api.openai.com/v1` | `timeout`、`max_retries` | 新模型改用 `max_completion_tokens` |
+| Claude | `anthropic` | `ANTHROPIC_API_KEY` | 官方 | `max_tokens` **必填**、`thinking` | 无 JSON mode，结构化只能靠 tool calling |
+| Gemini | `google_genai` | `GOOGLE_API_KEY` | 官方 | `safety_settings`、`top_p` | 助手角色叫 `model`；用 `max_output_tokens` |
+| DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` | `api.deepseek.com` | 兼容 OpenAI 字段 | `reasoner` 不支持 function calling / JSON 模式 |
+| Qwen | `openai` + `base_url` | `DASHSCOPE_API_KEY` | `dashscope.aliyuncs.com/compatible-mode/v1` | 走兼容层 | `model_provider` 必须写 `openai` |
+| Ollama | `ollama` | `OLLAMA_HOST` | `localhost:11434` | `num_ctx`、`keep_alive` | 模型名带 tag（`qwen3:8b`），并发靠 `OLLAMA_NUM_PARALLEL` |
+
+> 同一段业务代码，换厂商时只允许改 **四个值**：`model_provider`、`model`、`base_url`、`api_key`。
+> 如果你的代码里出现了 `if provider == "openai"` 的分支，说明抽象层漏了东西。
+
+@@ code
+import unicodedata
+
+
+def _w(text) -> int:
+    """字符串的显示宽度：中文算 2 列，英文算 1 列。"""
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in str(text))
+
+
+def grid(rows: list[dict], columns=None, limit: int = 12) -> None:
+    """按显示宽度对齐的表格 —— 中英混排时比 nb.table 更整齐（本 Notebook 局部工具）。"""
+    cols = list(columns or rows[0].keys())
+    width = {c: max(_w(c), max(_w(r.get(c, "")) for r in rows[:limit])) for c in cols}
+
+    def line(values) -> str:
+        return "  ".join(str(v) + " " * (width[c] - _w(v)) for c, v in zip(cols, values))
+
+    print(line(cols))
+    print("  ".join("-" * width[c] for c in cols))
+    for row in rows[:limit]:
+        print(line([row.get(c, "") for c in cols]))
+
+
+@@ code
+from langchain.chat_models import init_chat_model
+
+section("init_chat_model 统一接入（离线环境：只看构造是否成功，不发请求）")
+
+probes = [
+    ("openai", "gpt-4.1-mini", {"model_provider": "openai"}),
+    ("anthropic", "claude-sonnet-4-5", {"model_provider": "anthropic"}),
+    ("google_genai", "gemini-2.5-flash", {"model_provider": "google_genai"}),
+    ("deepseek", "deepseek-chat", {"model_provider": "deepseek"}),
+    ("qwen(兼容)", "qwen-plus", {"model_provider": "openai",
+                                 "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"}),
+    ("ollama", "qwen3:8b", {"model_provider": "ollama", "base_url": "http://localhost:11434"}),
+]
+
+rows = []
+for label, model_name, extra in probes:
+    try:
+        m = init_chat_model(model=model_name, **extra)
+        rows.append({"厂商": label, "构造": "ok", "客户端类": type(m).__name__, "说明": "invoke/stream 可用"})
+    except Exception as exc:  # 缺 Key 在部分厂商会立刻报错
+        rows.append({"厂商": label, "构造": "no-key", "客户端类": type(exc).__name__,
+                     "说明": str(exc)[:26].replace("\n", " ")})
+grid(rows, columns=["厂商", "构造", "客户端类", "说明"])
+
+@@ md
+**读表要点**：`ok` 只代表「客户端对象构造成功」，不代表「能调通」。
+
+- OpenAI 系（含兼容层）在**构造时**就校验 Key，缺 Key 直接抛错 → 部署时**启动即失败**，不会等到流量打进来。
+- Anthropic / Ollama 是**懒校验**：构造永远成功，Key 错/服务没起，要等第一次 `invoke` 才炸。
+
+这两种行为在 K8s 里差异巨大：前者会让 Pod 起不来（`CrashLoopBackOff`，容易被发现），
+后者 Pod 是 `Running` 但请求全 401 —— 必须靠**就绪探针**兜住（见 03_05）。
+所以统一接入层不能只依赖构造成功，必须自带「启动自检 + 就绪探针」。
+
+@@ code
+section("MODEL_CATALOG 选型决策表（单价：美元 / 1M tokens）")
+
+rows = []
+for name, spec in MODEL_CATALOG.items():
+    per_call = estimate_cost(1_000, 500, spec["input"], spec["output"])  # 1000 输入 + 500 输出
+    rows.append({
+        "模型": name,
+        "厂商": spec["provider"],
+        "档位": spec["tier"],
+        "输入$": f'{spec["input"]:.2f}',
+        "输出$": f'{spec["output"]:.2f}',
+        "上下文": f'{spec["context"] // 1000}k',
+        "单次$": f"{per_call:.5f}",
+        "万次$": f"{per_call * 10_000:.1f}",
+        "擅长": "/".join(spec["strengths"]),
+    })
+grid(rows, columns=["模型", "厂商", "档位", "输入$", "输出$", "上下文", "单次$", "万次$", "擅长"], limit=10)
+
+@@ md
+数字读出来的三个结论（后面 03_03 / 03_04 会反复用到）：
+
+1. **差 21 倍**：同一个任务，`deepseek-chat` 约 \$4.9/万次，`claude-sonnet-4-5` 约 \$105/万次。
+   把「所有请求都走最强模型」翻译成钱，就是每月多花一个工程师的工资。
+2. **输出比输入贵**：`gpt-4.1-mini` 输出单价是输入的 4 倍，Claude 是 5 倍。
+   所以「让模型少说废话」（`max_tokens`、结构化输出、禁止解释）比压缩 prompt 更省钱。
+3. **上下文不是免费的**：`gpt-4.1` 有 1M 上下文，但把 180k 全塞进去，单次就是 \$0.36。
+   长上下文是能力，不是默认配置。
+
+## 2. 流式输出：把「等 8 秒」变成「0.3 秒出字」
+
+真实模型 `stream()` 背后是 SSE：服务端每算出一个 token 就推一行 `data: {...}`，
+客户端把增量拼成 `AIMessageChunk`。工程上有三件事必须懂：
+
+- **首 token 延迟（TTFT）** 和 **总延迟** 是两个指标。用户感知的是 TTFT，SLA 要分开定。
+- chunk 是**增量**，不是全量快照。累加用 `AIMessageChunk + AIMessageChunk`（`__add__` 已重载）。
+- 流式下**不能**中途 `json.loads`：半截 JSON 一定解析失败，结构化输出要等流结束或按行切。
+
+离线模型默认只返回一个整块，为了观察真实的 chunk 流，我们给它补一个 `_stream`。
+
+@@ code
+import time
+
+from langchain_core.messages import AIMessageChunk
+from langchain_core.outputs import ChatGenerationChunk
+
+from agent_learning.offline import FakeChatModel
+
+
+class StreamingFakeModel(FakeChatModel):
+    """给离线模型补一个 _stream，用来观察真实 chunk 流（真实模型无需此步）。"""
+
+    model_name: str = "streaming-fake"
+    chunk_size: int = 4
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        text = self.invoke(messages).content
+        for i in range(0, len(text), self.chunk_size):
+            piece = text[i : i + self.chunk_size]
+            if run_manager:
+                run_manager.on_llm_new_token(piece)
+            yield ChatGenerationChunk(message=AIMessageChunk(content=piece))
+
+
+section("流式输出：chunk 到达顺序、拼接、AIMessageChunk 累加")
+sm = StreamingFakeModel(script=["订单 SO20240512001 库存不足，建议从 WMS 调拨 20 件。"])
+
+pieces, t0 = [], time.perf_counter()
+for i, chunk in enumerate(sm.stream("查一下这个订单"), start=1):
+    pieces.append(chunk.content)
+    if i <= 5:
+        print(f"  chunk#{i:02d} {chunk.content!r}")
+elapsed = time.perf_counter() - t0
+joined = "".join(pieces)
+print(f"  ... 共 {len(pieces)} 个 chunk，字符数 {len(joined)}，token 数 {count_tokens(joined)}")
+
+acc = None
+for chunk in sm.stream("再试一次"):
+    acc = chunk if acc is None else acc + chunk
+print("  拼接结果 :", joined)
+print("  chunk 相加:", acc.content)
+print(f"  本地耗时 : {elapsed:.4f}s（真实模型此处即 TTFT 体验）")
+
+@@ md
+流式在工程上的三个用法，以及一个必须知道的坑：
+
+| 用法 | 实现 | 价值 |
+| --- | --- | --- |
+| 打字机效果 | 逐 chunk 写 SSE / WebSocket | 感知延迟下降 60%+ |
+| 早停 | 检测到结束标记或超长就断开 | 省输出 token |
+| 结构化流式 | 累积到完整再解析（03_02 演示） | 兼顾体验与可靠性 |
+
+> ⚠️ 流式请求**失败后不能重放**（前面的内容已经吐给用户了）。所以流式接口要配「断流兜底」：
+> 中断时给用户一个「重新生成」按钮，而不是让前端一直转圈。
+
+## 3. 多模态消息：`content` 从字符串变成 block 列表
+
+文本时代 `content="你好"`；多模态时代 `content=[{...}, {...}]`，每个 block 有自己的 `type`：
+
+```python
+HumanMessage(content=[
+    {"type": "text", "text": "判断这张照片是否有外箱破损"},
+    {"type": "image_url", "image_url": {"url": "https://.../a.jpg"}},   # URL 或 data:base64
+])
+```
+
+厂商差异集中在**图片 block 的形状**：
+
+| 能力 | OpenAI / 兼容层 | Claude | Gemini |
+| --- | --- | --- | --- |
+| 图片 block | `{"type":"image_url","image_url":{"url":...}}` | `{"type":"image","source":{"type":"base64",...}}` | `{"type":"image_url",...}` 或 inline data |
+| 尺寸控制 | `image_url.detail = low/high/auto` | 自动缩放，按像素计费 | `media_resolution` |
+| 大文件 | 先上传拿 `file_id` | Files API | Files API |
+
+**只构造、不真调**：把结构打印出来，就能在写代码时确认字段没拼错 —— 这比线上报 400 再回来查快得多。
+
+@@ code
+import json
+
+from langchain_core.messages import HumanMessage
+
+section("多模态消息结构（只构造，不调用）")
+
+multimodal = HumanMessage(
+    content=[
+        {"type": "text", "text": "判断这张到货照片是否有外箱破损，只回答破损/完好。"},
+        {"type": "image_url", "image_url": {"url": "https://cdn.example.com/goods/SO20240512001.jpg"}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="}},
+    ]
+)
+print(json.dumps(multimodal.model_dump(exclude_none=True), ensure_ascii=False, indent=2)[:620])
+
+text_part = multimodal.content[0]["text"]
+print(f"\n文本 block token：{count_tokens(text_part)}；图片 block 数：{len(multimodal.content) - 1}")
+print("图片按分辨率折算 token（1024×1024 约 700~1500 token），不能只算文本")
+
+@@ md
+**多模态的三条工程结论**：
+
+1. **图片是 token 大户**：一张高清图折算 700~1500 token，10 张图就吃掉 1 万 token。
+   生产里先做「缩放到长边 1024 + 只在必要时传图」。
+2. **图片也能命中缓存**：同一张图重复问（"这箱货有几件" → "外箱有没有破损"）在支持 prompt cache 的厂商上省钱。
+3. **URL vs base64**：URL 省带宽但要求可公网访问（内网图床不行）；base64 无外链风险但请求体 +33%，
+   超过 20MB 会被网关直接拒。
+
+## 4. 错误处理与超时：把异常分成「能救」和「别救」
+
+线上错误按「重试是否有意义」只有三类：
+
+| 类别 | 典型 | 处理 | 备注 |
+| --- | --- | --- | --- |
+| **可重试** | 429 限流、500/502/503、504 网关超时、连接重置、读超时 | 指数退避 + 抖动，2~3 次 | 必须配重试上限 |
+| **不可重试** | 400 参数错、401 Key 错、403 无权限、404 模型名错、422 校验失败 | 立刻失败 + 告警 | 重试只会放大故障 |
+| **要降级** | 上下文超长（400 + context_length）、内容审核拒绝 | 截断 / 换长上下文模型 / 转人工 | 属于业务分支，不是异常 |
+
+**超时**要分三段设，且必须 `connect < read < 总超时`：
+`connect=3s`（连不上就别等了）、`read=30s`（长回答要给够）、`total=45s`（兜住挂死）。
+
+@@ code
+import time
+
+
+class UpstreamError(RuntimeError):
+    """模拟厂商返回的错误，带 HTTP 状态码。"""
+
+    def __init__(self, status: int, msg: str) -> None:
+        super().__init__(f"{status} {msg}")
+        self.status = status
+
+
+RETRYABLE = {408, 409, 429, 500, 502, 503, 504}
+FATAL = {400, 401, 403, 404, 422}
+
+
+def classify(exc: Exception) -> str:
+    status = getattr(exc, "status", 0)
+    if isinstance(exc, TimeoutError) or status in RETRYABLE:
+        return "retry"
+    return "fatal"
+
+
+def call_with_retry(fn, attempts: int = 3, base_delay: float = 0.02):
+    """指数退避重试：只对可重试错误生效，不可重试立刻抛出。"""
+    log = []
+    for i in range(1, attempts + 1):
+        try:
+            return fn(), log
+        except Exception as exc:
+            decision = classify(exc)
+            log.append({"attempt": i, "error": str(exc)[:24], "decision": decision})
+            if decision == "fatal" or i == attempts:
+                raise
+            time.sleep(base_delay * (2 ** (i - 1)))
+    raise AssertionError("unreachable")
+
+
+section("场景 A：429 限流两次后成功（可重试）")
+attempts = {"n": 0}
+
+
+def flaky_call():
+    attempts["n"] += 1
+    if attempts["n"] < 3:
+        raise UpstreamError(429, "rate limit exceeded")
+    return {"content": "第 3 次调用成功"}
+
+
+value, log = call_with_retry(flaky_call)
+grid(log, columns=["attempt", "error", "decision"])
+print("结果 :", value["content"], "| 实际尝试次数 :", attempts["n"])
+
+@@ code
+section("场景 B：400 参数错误（不可重试，立刻失败）")
+
+
+def bad_call():
+    raise UpstreamError(400, "messages: content is required")
+
+
+try:
+    call_with_retry(bad_call)
+except UpstreamError as exc:
+    print("捕获 :", exc, "→ 直接上抛，不白白浪费 2 次重试")
+
+section("场景 C：读超时（用线程实现跨平台超时）")
+from agent_learning.enterprise import run_with_timeout
+
+
+def slow_model():
+    time.sleep(0.4)
+    return "迟到的回答"
+
+
+run = run_with_timeout(slow_model, seconds=0.1)
+print(f"timed_out={run['timed_out']}  elapsed={run['elapsed']}s  value={run['value']}")
+print("超时后应立刻走 fallback 或返回兜底话术，而不是让用户继续等")
+
+@@ md
+**重试的三个反直觉结论**：
+
+1. **重试会放大流量**：主模型 429 时重试 3 次 = 流量 ×3。所以重试必须配**熔断**（04_01）和**退避抖动**，
+   否则你会亲手把限流变成雪崩。
+2. **不要重试「已经产生费用」的请求**：输出到一半断流再重试，前面的 token 白花了。流式场景宁可让用户点重试。
+3. **超时值要比 SLA 小**：SLA 是 p95 < 3s，read timeout 就不能设 30s，否则 30s 的长尾会把 p95 拉爆。
+
+## 5. 选型：用决策规则代替「感觉」
+
+选型不是选最强，而是选**满足约束的最便宜的那个**。四个输入足够：
+
+```
+任务类型（分类/抽取/生成/推理） + 上下文长度 + 延迟要求 + 预算
+```
+
+@@ code
+section("一个极简的选型函数（规则先跑通，03_03 再升级成路由中间件）")
+
+
+def recommend(task: dict) -> tuple[str, str]:
+    """返回 (模型名, 理由)。按「不可妥协的约束」优先级排列，先淘汰再择优。"""
+    if task["tokens"] > 128_000:
+        return "gemini-2.5-flash", "输入超 128k，只有百万级上下文模型接得住"
+    if task.get("private"):
+        return "qwen3:8b", "数据不出域，必须本地部署（Ollama）"
+    if task.get("reasoning"):
+        return "deepseek-reasoner", "需要多步推理，上推理档"
+    if task.get("structured") and task["sla_ms"] < 800:
+        return "gpt-4.1-mini", "结构化输出稳 + 延迟低"
+    if task["tokens"] < 4_000 and task.get("simple"):
+        return "deepseek-chat", "短输入简单任务，最便宜的够用"
+    return "gpt-4.1-mini", "默认均衡档"
+
+
+tasks = [
+    {"name": "工单意图分类", "tokens": 300, "simple": True, "structured": True, "sla_ms": 500},
+    {"name": "售后邮件起草", "tokens": 2_500, "simple": True, "sla_ms": 3000},
+    {"name": "SOP 长文档摘要", "tokens": 180_000, "sla_ms": 8000},
+    {"name": "财报对比推理", "tokens": 12_000, "reasoning": True, "sla_ms": 5000},
+    {"name": "内网故障日志分析", "tokens": 6_000, "private": True, "sla_ms": 4000},
+]
+
+rows = []
+for t in tasks:
+    model, why = recommend(t)
+    spec = MODEL_CATALOG[model]
+    per_call = estimate_cost(t["tokens"], 500, spec["input"], spec["output"])
+    rows.append({
+        "任务": t["name"],
+        "tokens": t["tokens"],
+        "推荐": model,
+        "档位": spec["tier"],
+        "万次$": f"{per_call * 10_000:.2f}",
+        "理由": why,
+    })
+grid(rows, columns=["任务", "tokens", "推荐", "档位", "万次$", "理由"])
+
+@@ md
+注意最后一列：**每一条决策都必须带理由**。这不是为了好看 ——
+03_03 会把这些理由写进 trace，压测指标和账单对不上时，你靠它才能回答「为什么这个请求走了贵模型」。
+
+## 小结
+
+1. **统一接入层把「换模型」的成本从重写降到改一个字符串**：`init_chat_model(model, model_provider=...)` 是唯一推荐入口；
+   Qwen/vLLM/Ollama 这类 OpenAI 兼容服务统一用 `model_provider="openai"` 或 `"ollama"` + `base_url`。
+2. **构造成功 ≠ 可用**：OpenAI 系构造即校验 Key（部署立刻失败），Anthropic/Ollama 懒校验（Pod 起来了但全 401）。
+   所以必须另配**启动自检 + 就绪探针**。
+3. **流式的收益是 TTFT，不是总时长**；chunk 是增量、必须累加，流式中途不能解析 JSON。
+4. **多模态把 `content` 变成 block 列表**，图片按分辨率折算 700~1500 token，是隐形的成本大头。
+5. **错误分「可重试 / 不可重试 / 要降级」三类**，重试要配退避 + 熔断；超时分 connect/read/total 三段且都要小于 SLA。
+6. **选型 = 满足约束的最便宜模型**，而且每条决策都要能给出理由（后续写进 trace）。
+
+## 练习
+
+1. 给 `recommend()` 加一条规则：当 `tokens > 100_000` **且**要求结构化输出时，返回 `"需要切分任务"` 而不是模型名。
+   思考：为什么「先拆任务」比「硬上一个长上下文模型」更省钱？用 `MODEL_CATALOG` 的数字算一遍。
+2. 写一个 `health_check(models)`：对 3 个 `init_chat_model` 客户端逐个 `invoke("ping")` 并记录耗时与异常，
+   全部失败时抛错。思考：这个检查该放启动时还是就绪探针里？两者语义有什么区别？
+3. 给流式加「早停」：累计字符数超过 200 或出现 `"END"` 就 `break`。
+   对比提前终止与跑完的 token 消耗差异（提示：对累计的 chunk 文本调 `count_tokens`）。

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0a0e13" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta
+      name="description"
+      content="Agent 综合案例控制台：电商履约与企业运维场景的对话、Trace、评测与知识库。"
+    />
+    <title>Agent 控制台 · 履约与运维</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background: #0a0e13;
+        color: #e6edf6;
+        font-family: 'Inter', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+          'Microsoft YaHei', system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      #app {
+        min-height: 100vh;
+      }
+      .boot-screen {
+        display: grid;
+        place-items: center;
+        min-height: 100vh;
+        gap: 16px;
+        font-size: 13px;
+        letter-spacing: 0.04em;
+        color: #7c90a8;
+      }
+      .boot-mark {
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        border: 1px solid #2c4058;
+        background: radial-gradient(circle at 30% 25%, #2b5f9e, #101821 70%);
+        box-shadow: 0 0 0 6px rgba(77, 159, 255, 0.06);
+        animation: boot-pulse 1.4s ease-in-out infinite;
+      }
+      @keyframes boot-pulse {
+        0%,
+        100% {
+          opacity: 0.55;
+        }
+        50% {
+          opacity: 1;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-mark {
+          animation: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div class="boot-screen">
+        <div class="boot-mark" aria-hidden="true"></div>
+        <span>正在装载控制台…</span>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

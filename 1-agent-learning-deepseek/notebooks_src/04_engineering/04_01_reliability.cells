@@ -1,0 +1,326 @@
+@@ md
+# 04_01 可靠性：重试、超时、降级、熔断
+
+> 第 4 章的主题是「从 Demo 走到生产」。生产环境的第一个真相是：**上游一定会失败**。
+> 模型会 429、ERP 会 503、数据库连接池会打满、工具会超时。
+
+Agent 与普通服务的差别在于它**串行叠加**了很多依赖：一次任务里可能串了 8 次模型调用 + 4 次工具调用，
+只要单步成功率是 99%，整体成功率就只剩 $0.99^{12} \approx 88.6\%$。所以可靠性不是"加个 try/except"，
+而是四件套配合：
+
+| 组件 | 解决的问题 | 代价 | 关键参数 |
+| --- | --- | --- | --- |
+| 重试 Retry | 瞬时错误（抖动、限流） | 放大流量、拉长延迟 | 次数、退避、抖动、可重试错误分类 |
+| 超时 Timeout | 无限等待拖死线程/连接 | 误杀慢请求 | 分层预算、上游 < 下游 |
+| 降级 Fallback | 依赖彻底不可用 | 结果质量下降 | 降级链顺序、缓存新鲜度 |
+| 熔断 Circuit Breaker | 雪崩（持续打一个挂掉的服务） | 短时间拒绝可用请求 | 阈值、半开探针、恢复窗口 |
+
+本节的失败全部由 `agent_learning.enterprise.FlakyService` 注入：它是一个**确定性**的假服务
+（固定 seed + 可控失败率），保证每次运行看到的曲线一致，方便对比策略效果。
+
+@@ code
+from agent_learning.config import settings
+from agent_learning.enterprise import (
+    CircuitBreaker,
+    FallbackChain,
+    FlakyService,
+    TransientError,
+    retry_call,
+    run_with_timeout,
+)
+from agent_learning.models import get_model
+from agent_learning.nb import banner, section, table
+
+import random
+import time
+
+banner("04_01 可靠性", "重试 / 超时 / 降级 / 熔断：让 Agent 在 50% 失败率下仍能交付")
+print("运行模式 :", settings.mode)
+
+@@ md
+## 1. 先看问题：50% 失败率的上游
+
+`FlakyService(failure_rate=0.5, latency_ms=0, seed=1)` 每次调用有 50% 概率抛 `TransientError`
+（模拟网络抖动 / 连接池忙）。先不加任何保护，看 64 个任务的结果：
+
+@@ code
+JOBS = 64
+
+
+def attempt(fn, strategy="expo", attempts=3, base=0.003, jitter=0.0):
+    """执行一次任务，返回实际尝试次数。三种策略只影响「失败后等多久」。"""
+    for i in range(1, attempts + 1):
+        try:
+            fn()
+            return i
+        except TransientError:
+            if i == attempts:
+                raise
+            if strategy == "fixed":
+                time.sleep(base)                            # 固定间隔
+            else:
+                backoff = min(base * 2 ** (i - 1), 0.012)   # 指数退避
+                time.sleep(backoff + (random.uniform(0, jitter) if jitter else 0.0))
+
+
+def run_jobs(strategy="expo", attempts=3, jitter=0.0, jobs=JOBS):
+    """在同一个 seed=1 的 50% 失败序列上跑 jobs 个任务，统计成功率与总耗时。"""
+    service = FlakyService(failure_rate=0.5, latency_ms=0.0, seed=1)
+    ok, start = 0, time.perf_counter()
+    for _ in range(jobs):
+        try:
+            attempt(service.call, strategy, attempts, jitter=jitter)
+            ok += 1
+        except TransientError:
+            pass
+    return {
+        "策略": strategy,
+        "重试上限": attempts,
+        "成功": f"{ok}/{jobs}",
+        "实测成功率": f"{ok / jobs:.1%}",
+        "理论成功率": f"{1 - 0.5 ** attempts:.1%}",
+        "上游调用": service.calls,
+        "总耗时(ms)": round((time.perf_counter() - start) * 1000, 1),
+    }
+
+
+table([run_jobs(attempts=a) for a in (1, 2, 3, 5)])
+
+@@ md
+### 读这张表
+
+- `重试上限=1` 就是**不重试**：只剩约一半任务成功。
+- 上限 3：理论 $1-0.5^3=87.5\%$；上限 5：$96.9\%$。**但上游调用次数也涨了近 1.6 倍**。
+- 实测与理论差几个点，是 64 个样本的抽样波动（±6 个点），把 `JOBS` 调到 500 会更贴近理论。
+- 收益递减很明显：从 3 次到 5 次，成功率只多 9 个点，上游压力却继续上升。
+
+**生产建议**
+
+1. 只重试**可重试错误**（超时、429、5xx、连接重置）；参数错误、权限拒绝重试一万次也不会成功。
+   这就是共享层把异常分成 `TransientError` / `PermanentError` 的原因。
+2. 次数一般 2~4 次；超过就说明上游真的坏了，该熔断而不是继续捶。
+3. 重试前必须想清楚：**这次调用可以重复吗？** 扣款、退款、发消息这类写操作，没有幂等键就不许重试（见 04_02）。
+
+## 2. 三种退避策略：固定间隔 / 指数退避 / 指数 + 抖动
+
+同样是重试 3 次，区别在"失败后等多久"：
+
+- **固定间隔**（如每 100ms）：实现最简单，但所有客户端会在**同一时刻**重试。
+  上游刚恢复就又被同一波请求打挂，这叫惊群（thundering herd）。
+- **指数退避**（100ms → 200ms → 400ms）：给上游越来越长的恢复窗口，是云服务的标准做法。
+- **指数退避 + 抖动**（在退避量上叠加随机 `[0, jitter]`）：把客户端的重试时刻**打散**，
+  这是 AWS 推荐的 "full jitter"。
+
+下面用同一套抖动公式模拟 16 个客户端，统计"第一次重试时刻"的标准差 σ：σ=0 就意味着惊群。
+
+@@ code
+def delay_sequence(strategy, attempts=3, base=0.003, jitter=0.0):
+    """把「每次重试前等多久」算出来（ms），这是三种策略唯一的区别。"""
+    seq = []
+    for i in range(1, attempts):
+        if strategy == "fixed":
+            seq.append(base)
+        else:
+            seq.append(min(base * 2 ** (i - 1), 0.012) + (random.uniform(0, jitter) if jitter else 0.0))
+    return seq
+
+
+def herd_spread(strategy, jitter=0.0, clients=16):
+    """16 个客户端第一次重试时刻的标准差（ms）：0 表示同时回敲上游。"""
+    stamps = [delay_sequence(strategy, jitter=jitter)[0] for _ in range(clients)]
+    mean = sum(stamps) / len(stamps)
+    var = sum((s - mean) ** 2 for s in stamps) / len(stamps)
+    return round(var ** 0.5 * 1000, 2)
+
+
+def compare(strategy, jitter=0.0, attempts=4):
+    row = run_jobs(strategy, attempts=attempts, jitter=jitter, jobs=48)
+    seq = delay_sequence(strategy, attempts, jitter=jitter)
+    return {
+        "策略": strategy + ("+抖动" if jitter else ""),
+        "延迟序列(ms)": " → ".join(f"{d * 1000:.1f}" for d in seq),
+        "三次重试累计等待(ms)": round(sum(seq) * 1000, 1),
+        "重试时刻σ(ms)": herd_spread(strategy, jitter=jitter),
+        "48 任务耗时(ms)": row["总耗时(ms)"],
+        "成功率": row["实测成功率"],
+    }
+
+
+table([compare("fixed"), compare("expo"), compare("expo", jitter=0.003)])
+
+@@ md
+三种策略的**成功率几乎一样**（同一份故障序列、同样 4 次机会），差别在等待曲线和上游压力：
+
+- 固定间隔：延迟序列是常数 `3 → 3 → 3`，第 16 个客户端的重试时刻标准差 σ=0——
+  上游一恢复，16 个请求同时敲进去，很容易二次打挂它。
+- 指数退避：`3 → 6 → 12`，累计等待更久，但每次重试都给上游更长的恢复窗口。
+- 指数 + 抖动：σ>0，重试时刻被打散，"惊群"消失。
+
+**生产建议**
+
+1. 默认用 **指数退避 + full jitter**，上限 `max_delay` 卡在 1~5 秒，别让用户等 30 秒。
+2. 退避只适合**独立请求**。如果一个用户请求会触发 10 个并发子调用，重试前必须先限流，
+   否则重试风暴会先打满自己的线程池。
+3. 重试延迟要**计入超时预算**：总超时 20 秒的接口，不允许"3 次重试 × 每次 10 秒"。
+
+## 3. 超时：没有超时的重试是灾难
+
+重试的前提是"失败得足够快"。如果一次调用要卡 30 秒才失败，重试 3 次就是 90 秒——用户早就走了，
+连接池也被占满。`run_with_timeout` 用线程实现跨平台超时（Windows 上没有 `signal.alarm`）：
+
+@@ code
+def slow_query():
+    time.sleep(0.4)                       # 模拟上游要 400ms 才返回
+    return "慢查询结果"
+
+
+fast = run_with_timeout(lambda: {"rows": 3}, seconds=0.2)
+slow = run_with_timeout(slow_query, seconds=0.1)
+
+table(
+    [
+        {"调用": "本地快查询", "ok": fast["ok"], "耗时(s)": fast["elapsed"], "超时": fast["timed_out"]},
+        {"调用": "上游慢查询", "ok": slow["ok"], "耗时(s)": slow["elapsed"], "超时": slow["timed_out"]},
+    ]
+)
+print("超时后立刻返回，线程在后台被丢弃 —— 调用方不被拖住，这就是超时的价值")
+
+@@ md
+注意 `timed_out=True` 时 `value` 是 `None`：超时结果必须当作**失败**处理（可重试），
+绝不能当空结果往下走，否则会出现"库存查不到 → 当作 0 → 误判缺货"。
+
+**生产建议**
+
+1. **分层超时预算**：用户请求 20s ⊃ Agent 单步 8s ⊃ 工具调用 5s ⊃ 单次 HTTP 2s。上游永远小于下游。
+2. 在线模型请求一般给 20~60s；工具调用 3~10s；检索 1~3s。
+3. 线程版超时**不能真正杀死**协程/请求，生产应使用 `asyncio.wait_for`（能取消）或 HTTP 客户端自带 timeout。
+
+## 4. 降级：主路径挂了，走备用路径
+
+降级链（Fallback Chain）是"按质量从高到低排队"：主接口 → 只读副本 → 缓存快照。
+`FallbackChain.run(fn_factory, targets)` 依次尝试，全部失败才抛错，并**保留每一步的错误**用于排障。
+
+@@ code
+def api_call(target):
+    def _call():
+        if target == "erp-primary":
+            raise TransientError("ERP 主接口 503")
+        if target == "erp-replica":
+            raise TransientError("只读副本连接超时")
+        return {"source": target, "orders": 6, "stale_seconds": 30}
+    return _call
+
+
+api_result = FallbackChain(name="ERP 读取").run(api_call, ["erp-primary", "erp-replica", "cache-snapshot"])
+print("接口降级 →", api_result["target"], api_result["value"])
+print("失败轨迹 →", [e["target"] for e in api_result["errors"]])
+
+
+def model_call(target):
+    def _call():
+        if target == "gpt-4.1":
+            raise TransientError("429 rate limit")
+        return get_model(script=[f"[{target}] 建议：先补发 3 件，再改期到 05-20"]).invoke("给出处置方案")
+    return _call
+
+
+model_result = FallbackChain(name="模型降级").run(model_call, ["gpt-4.1", "deepseek-chat"])
+print("模型降级 →", model_result["target"], "|", model_result["value"].content)
+
+@@ md
+真实项目里模型降级的顺序通常是：**主模型（强）→ 备用厂商（同级别）→ 小模型（快）→ 规则模板（兜底）**。
+`FallbackChain` 只负责"换"，切换的**判定条件**由你决定（超时？429？schema 解析失败？内容审核失败？）。
+
+**生产建议**
+
+1. 降级结果必须**打标**（`source=cache-snapshot`），下游与评测要知道这份答案是"降级产出"。
+2. 缓存快照要带**新鲜度**（`stale_seconds`），超过阈值宁可失败也不要给用户过期库存。
+3. 降级链要有**上线前演练**：把主接口的失败率手动调到 100%，看链路是否真的切过去了。
+
+## 5. 熔断：从"一直重试"到"快速失败"
+
+熔断器（Circuit Breaker）是一个三态状态机：
+
+```
+closed  --连续失败 N 次-->  open  --等待 recovery_timeout-->  half_open
+   ↑                                                              |
+   └────────────── 探针成功 ──────────────────────────────────────┘
+                                 探针失败 → 回到 open
+```
+
+- **closed**：正常放行，统计失败次数。
+- **open**：直接抛错，**一次上游请求都不发**，这就是"快速失败"的收益。
+- **half_open**：只放少量探针请求进去，成功就恢复，失败就继续熔断。
+
+@@ code
+breaker = CircuitBreaker("erp-api", failure_threshold=3, recovery_timeout=0.3)
+downstream = FlakyService(failure_rate=1.0, latency_ms=1.0, seed=1)
+trail, upstream = [], 0
+
+for i in range(1, 9):
+    before = downstream.calls
+    try:
+        breaker.call(downstream.call)
+        outcome = "成功"
+    except TransientError as exc:
+        outcome = "快速失败" if "处于" in str(exc) else "上游失败"
+    upstream += downstream.calls - before
+    trail.append(
+        {"#": i, "状态": breaker.state, "结果": outcome, "本次上游调用": downstream.calls - before}
+    )
+
+table(trail)
+print(f"8 次请求只打了 {upstream} 次上游，省下 {8 - upstream} 次 —— 这就是熔断省下的连接与延迟")
+
+@@ code
+time.sleep(0.32)                    # 等过 recovery_timeout，进入探针窗口
+downstream.failure_rate = 0.0        # 上游恢复了
+print("调用前状态 :", breaker.state)
+print("探针结果   :", breaker.call(downstream.call))
+print("调用后状态 :", breaker.snapshot())
+
+@@ md
+注意探针成功之后 `state` 才变回 `closed`，并且 `failures` 被清零——熔断器不是在"超时到了"就自动恢复，
+而是**必须有真实请求验证通过**才恢复，这避免了"上游还在挂，但我们已放量"。
+
+**生产建议**
+
+1. 阈值按 QPS 设定：QPS 100 时 `failure_threshold=3` 太敏感，会被 1 秒抖动打开；建议"失败率 > 50% 且样本数 ≥ 20"。
+2. `recovery_timeout` 从 1~5s 起，再随恢复时长指数放大（5s → 30s → 60s）。
+3. half_open 阶段**只能放 1~3 个探针**，否则等于恢复了全量流量。
+4. 熔断要按**依赖**隔离：ERP 熔断不能影响知识库检索；一个熔断器管所有依赖是常见事故源。
+
+## 6. 可靠性设计清单
+
+| 维度 | 必做项 | 反模式 |
+| --- | --- | --- |
+| 错误分类 | 区分可重试 / 不可重试 / 需审批 | 所有异常一把 `except: retry` |
+| 重试 | 指数退避 + 抖动 + 上限 2~4 次 | 固定 1s 重试 10 次 |
+| 超时 | 分层预算，上游 < 下游 | 全局一个 60s 超时 |
+| 降级 | 主→备→缓存→规则，结果打标 | 静默返回空列表 |
+| 熔断 | 按依赖隔离 + 半开探针 | 熔断后仍然每个请求都试一次 |
+| 幂等 | 写操作带幂等键，重试不重复扣款 | 用"重试"掩盖非幂等写 |
+| 可观测 | 记录 attempt 次数、退避耗时、错误码 | 只记 success/fail |
+| 预算 | 单任务 token/时间/金额上限 | 无限重试直到超时 |
+
+> 一句话：**重试解决"偶尔失败"，熔断解决"持续失败"，降级解决"必须给个答案"，超时保证这三件事来得及**。
+
+@@ md
+## 小结
+
+1. 单步 99% 的成功率，串 12 步后只剩 88.6%——Agent 的可靠性必须按"整条链"设计，而不是单点 try/except。
+2. 重试的收益递减：50% 失败率下，1/3/5 次重试的成功率是 50% → 87.5% → 96.9%，但上游调用次数同步上升。
+3. 固定间隔重试会让所有客户端同时回敲（σ=0 的惊群），指数退避 + 抖动是默认答案。
+4. 超时返回的 `None` 必须当失败处理；生产用 `asyncio.wait_for` 才能真正取消在途请求。
+5. 熔断的收益是"省下来的上游调用"（8 次请求只打 3 次），恢复必须靠半开探针验证。
+6. 写操作的重试必须配幂等键，否则"提高成功率"会变成"重复扣款"。
+
+@@ md
+## 练习
+
+1. 把 `failure_rate` 改成 0.3，重跑第 1 节的三行表格，验证成功率是否变成 $1-0.3^n$；
+   再改成 0.05，说明为什么此时"重试 5 次"几乎没有额外收益。
+2. 给 `CircuitBreaker` 加一个"连续失败率窗口"（最近 20 次里失败 ≥ 10 次才熔断），
+   对比它和"连续 3 次失败"在高 QPS 下的差异。
+3. 设计一个"退款"接口的可靠性方案：写出重试次数、幂等键构成、超时预算、降级策略、熔断阈值，
+   并说明哪一步失败时必须人工介入而不是自动重试。

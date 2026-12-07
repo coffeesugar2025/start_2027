@@ -1,0 +1,493 @@
+@@ md
+# 05_08 端到端：电商订单异常处理（ERP → WMS → MES → SOP → 分析 → 建议 → 审批 → 写回）
+
+> 这是第 5 章的压轴案例：把前 7 节的能力串成一条**可执行、可审计、可中断**的业务链路。
+> 场景：订单 `SO20240512001` 库存不足，承诺 5-15 交付，客户是战略客户。
+
+**8 个步骤**：
+
+| # | 步骤 | 系统 | 产出 |
+| --- | --- | --- | --- |
+| 1 | 查订单 | ERP | 状态、金额、承诺交期、明细 |
+| 2 | 查库存 | WMS | 可用量、安全库存、在途量、净缺口 |
+| 3 | 查工单 | MES | 产线、良率、延期原因、ETA |
+| 4 | 检索 SOP | 知识库 | 处置规范与引用 `doc_id` |
+| 5 | 分析异常 | 规则 + 证据 | 根因、等级、缺口 |
+| 6 | 生成建议 | 规则 + 模型 | 可选方案 + 客户话术 |
+| 7 | 人工审批 | HITL | `interrupt` 挂起，`Command(resume)` 恢复 |
+| 8 | 写回业务系统 | ERP/WMS | 补发单、状态、客户通知 + 审计 |
+
+**验收标准**（本 Notebook 会用断言强制）：
+
+- 未审批时，状态里**不能出现**「已退款 / 已写回」，也不能有写操作审计；
+- 审批后写回必须带 `actor_context("U-1001")`，审计链可校验；
+- 输出完整消息轨迹、每步耗时/token、含 `doc_id` 的结构化报告；
+- 最后用 DeepAgents 做一版「自主编排」，与确定性图对比。
+
+@@ code
+import json
+import operator
+import time
+from typing import Annotated, TypedDict
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
+from langgraph.types import Command, interrupt
+from pydantic import BaseModel, Field
+
+from agent_learning import data
+from agent_learning.config import ARTIFACTS_DIR, settings
+from agent_learning.enterprise import actor_context
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, kv, show_messages, table
+from agent_learning.tokens import count_message_tokens, count_tokens, estimate_cost
+from agent_learning.tools import (
+    create_reship, notify_customer, query_inventory, query_order,
+    query_production, search_knowledge, write_back_erp,
+)
+
+banner("05_08 端到端订单异常", "ERP → WMS → MES → SOP → 分析 → 建议 → 审批 → 写回")
+print(describe(get_model()))
+
+# 本案例使用独立审计库，避免与其他 Notebook 的审计互相干扰
+E2E_DB = ARTIFACTS_DIR / "05_e2e.db"
+if E2E_DB.exists():
+    E2E_DB.unlink()
+data.ensure_db(path=E2E_DB, force=True)
+data.DB_PATH = E2E_DB
+print("审计库：", E2E_DB.name)
+
+# 预热向量索引：把「首次建索引」的成本移出链路计时，避免误导性能对比
+from agent_learning.rag import default_index
+
+_ = default_index("ecom")
+print("知识库索引已预热")
+
+@@ code
+class E2EState(TypedDict, total=False):
+    order_id: str
+    messages: Annotated[list, add_messages]
+    trace: Annotated[list, operator.add]
+    facts: dict
+    docs: list
+    analysis: dict
+    proposal: dict
+    approval: dict
+    actions: Annotated[list, operator.add]
+    report: dict
+
+
+def trace_entry(step: str, started: float, tokens: int, summary: str) -> dict:
+    return {"step": step, "ms": round((time.perf_counter() - started) * 1000, 1),
+            "tokens": tokens, "summary": summary[:78]}
+
+
+def tool_msg(name: str, payload: dict, call_id: str) -> ToolMessage:
+    return ToolMessage(content=json.dumps(payload, ensure_ascii=False, default=str)[:700],
+                       name=name, tool_call_id=call_id)
+
+
+GRAPH_ASCII = """
+START
+  └─ intake → erp → wms → mes → sop → analyze → propose → approval
+                                                              ├─ approve → writeback ─┐
+                                                              └─ reject ──────────────┴─▶ report → END
+""".strip("\n")
+print(GRAPH_ASCII)
+
+@@ md
+## 1. 状态设计与取证节点（1–4）
+
+State 是「共享白板」，四个容器职责不混：`facts`（各系统取证）、`trace`（耗时/token，用 `operator.add` 累加）、
+`actions`（审批后才有值）、`approval` / `report`；`messages` 用 `add_messages` 保留完整轨迹。
+
+取证节点全部套 `actor_context("U-1001")`：**身份从入口注入**，后面每个工具调用都带着它，
+审计日志才能追到人。取证失败直接抛异常让图终止，而不是带着空 facts 继续推理。
+
+@@ code
+def node_intake(state: E2EState):
+    started = time.perf_counter()
+    order_id = state["order_id"].strip().upper()
+    text = f"处理订单 {order_id} 的库存不足异常：先取证，再给方案，写回前必须人工审批。"
+    return {"order_id": order_id, "messages": [HumanMessage(content=text)],
+            "trace": [trace_entry("1.intake", started, count_tokens(text), order_id)]}
+
+
+def node_erp(state: E2EState):
+    started = time.perf_counter()
+    with actor_context("U-1001"):
+        order = query_order.invoke({"order_id": state["order_id"]})
+    if "error" in order:
+        raise RuntimeError(f"ERP 取证失败：{order['error']}")
+    payload = {k: order[k] for k in ("order_id", "status", "exception_type", "amount", "priority", "promised_delivery")}
+    return {"facts": {**state.get("facts", {}), "order": order},
+            "messages": [tool_msg("query_order", payload, "erp-1")],
+            "trace": [trace_entry("2.erp", started, count_tokens(json.dumps(payload, ensure_ascii=False)), f"{payload['status']} / {payload['exception_type']}")]}
+
+
+def node_wms(state: E2EState):
+    started = time.perf_counter()
+    order = state["facts"]["order"]
+    line = order["lines"][0]
+    with actor_context("U-1001"):
+        inv = query_inventory.invoke({"sku": line["sku"], "warehouse": order["warehouse"]})
+    if "error" in inv:
+        raise RuntimeError(f"WMS 取证失败：{inv['error']}")
+    return {"facts": {**state["facts"], "inventory": inv},
+            "messages": [tool_msg("query_inventory", inv, "wms-1")],
+            "trace": [trace_entry("3.wms", started, count_tokens(json.dumps(inv, ensure_ascii=False)), f"可用 {inv['available']} / 需求 {line['qty']}")]}
+
+
+def node_mes(state: E2EState):
+    started = time.perf_counter()
+    sku = state["facts"]["order"]["lines"][0]["sku"]
+    with actor_context("U-1001"):
+        wo = query_production.invoke({"work_order": sku})  # 按 SKU 反查工单
+    if "error" in wo:
+        raise RuntimeError(f"MES 取证失败：{wo['error']}")
+    return {"facts": {**state["facts"], "work_order": wo},
+            "messages": [tool_msg("query_production", wo, "mes-1")],
+            "trace": [trace_entry("4.mes", started, count_tokens(json.dumps(wo, ensure_ascii=False)), f"{wo['work_order']} {wo['status']}")]}
+
+
+def node_sop(state: E2EState):
+    started = time.perf_counter()
+    with actor_context("U-1001"):
+        res = search_knowledge.invoke({"query": "库存不足 补货 调拨 分批交付 承诺达", "top_k": 3, "scope": "ecom"})
+    docs = res.get("results", [])
+    assert docs, "知识库没有检索到 SOP，链路不能继续"
+    return {"docs": docs,
+            "messages": [tool_msg("search_knowledge", {"doc_ids": [d["doc_id"] for d in docs]}, "sop-1")],
+            "trace": [trace_entry("5.sop", started, count_tokens(json.dumps(docs, ensure_ascii=False)), ",".join(d["doc_id"] for d in docs))]}
+
+@@ md
+## 2. 分析（5）与建议（6）：规则算数，模型写话术
+
+异常归因不交给模型自由发挥，而是**规则计算 + 引用证据**：
+
+- 缺口用 SOP 公式：`需求量 + 安全库存 - 可用量 - 在途量`；
+- 根因来自 MES 的 `delay_reason`（关键物料缺料）；
+- 等级沿用 SOP：战略客户 / 金额 ≥ 50000 → P0，否则 P1。
+
+方案由规则生成（保证可解释、可审计），客户话术交给模型（保证可读）。
+离线模式返回脚本化 JSON，在线模式自动切换真实模型——**同一份图，两种模式**；
+`with_structured_output` 保证模型输出是结构化对象，解析失败会降级，不会把半截文本塞进报告。
+
+@@ code
+def node_analyze(state: E2EState):
+    started = time.perf_counter()
+    order, inv, wo = state["facts"]["order"], state["facts"]["inventory"], state["facts"]["work_order"]
+    demand = sum(line["qty"] for line in order["lines"])
+    sop_gap = demand + inv["safety_stock"] - inv["available"] - inv["in_transit"]
+    analysis = {
+        "root_cause": f"供给问题：{wo.get('delay_reason', '工单延期')}",
+        "severity": "P1" if order["amount"] < 50000 else "P0",
+        "demand": demand, "available": inv["available"], "in_transit": inv["in_transit"],
+        "sop_gap": sop_gap, "wms_net_gap": inv["net_gap"], "work_order": wo["work_order"],
+        "evidence": [
+            f"ERP: 状态 {order['status']}，承诺 {order['promised_delivery']}，金额 {order['amount']:.0f}",
+            f"WMS: 可用 {inv['available']}，安全库存 {inv['safety_stock']}，在途 {inv['in_transit']}",
+            f"MES: {wo['work_order']} {wo['status']}，ETA {wo['eta']}，{wo.get('delay_reason', '')}",
+        ],
+    }
+    text = json.dumps(analysis, ensure_ascii=False)
+    return {"analysis": analysis,
+            "messages": [AIMessage(content=f"[analyze] {analysis['root_cause']}；SOP 净缺口 {sop_gap}")],
+            "trace": [trace_entry("6.analyze", started, count_tokens(text), analysis["root_cause"])]}
+
+@@ code
+class CustomerMessage(BaseModel):
+    headline: str = Field(description="一句话结论")
+    body: str = Field(description="给客户的说明，120 字以内")
+
+
+CUSTOMER_SCRIPT = {
+    "headline": "已为您安排分批交付与仓间调拨",
+    "body": "您的订单因关键物料到货延迟出现库存缺口。我们先发出 6 台，同时从无锡仓调拨 14 台，"
+            "预计 5 月 18 日前补齐；由此带来的延迟我们深表歉意。",
+}
+if settings.offline:
+    writer = get_model(script=[json.dumps(CUSTOMER_SCRIPT, ensure_ascii=False)])
+else:
+    writer = get_model("fast")
+structured_writer = writer.with_structured_output(CustomerMessage)
+
+
+def node_propose(state: E2EState):
+    started = time.perf_counter()
+    order, analysis = state["facts"]["order"], state["analysis"]
+    available = analysis["available"]
+    shortage = max(analysis["demand"] - available, 0)  # 本单实际缺口，不含安全库存
+    options = [
+        {"name": "A 分批交付", "detail": f"先发 {available} 台，剩余 {shortage} 台改期至 2024-05-20",
+         "cost": 0, "impact": "承诺达延迟约 5 天"},
+        {"name": "B 仓间调拨", "detail": f"从 WH-WX-02 调拨 {shortage} 台，24 小时到仓",
+         "cost": 1200, "impact": "基本保住承诺达"},
+        {"name": "C 采购加急", "detail": "深圳敏芯加急，交期 7 天，成本上浮 8%",
+         "cost": 1024, "impact": "交期 5-22，晚于承诺"},
+    ]
+    recommended = "A+B 组合：先发 6 台保交付，同时调拨 14 台补齐"
+    prompt = (f"订单 {order['order_id']}（{order['priority']}）{analysis['root_cause']}。"
+              f"建议：{recommended}。请写一段给客户的通知。")
+    message = structured_writer.invoke(prompt)
+    proposal = {
+        "recommended": recommended, "options": options, "approver_role": "customer_service",
+        "summary": f"{recommended}；预计 5-18 补齐，额外成本约 1200 元",
+        "customer_message": f"{message.headline}\n{message.body}",
+    }
+    tokens = count_tokens(prompt) + count_tokens(proposal["customer_message"])
+    return {"proposal": proposal,
+            "messages": [AIMessage(content=f"[propose] {proposal['summary']}")],
+            "trace": [trace_entry("7.propose", started, tokens, proposal["recommended"])]}
+
+@@ md
+## 3. 审批（7）、写回（8）与报告
+
+`interrupt(payload)` 会**暂停整个图**并把 payload 交给调用方；checkpointer 把状态存下来。
+恢复时用 `Command(resume=决策)`，节点从 `interrupt` 处继续，拿到决策继续往下走。
+审批 payload 只放「决策需要的信息」（方案、金额、审批人、风险），恢复后写操作才第一次出现。
+
+写回做三件事：更新订单状态、创建补发单、通知客户，全部在 `actor_context("U-1001")` 下执行，
+每一步都写哈希链审计。**只有走到写回节点，actions 才非空**——这是本案例最重要的不变量。
+报告把证据、引用、方案、审批、动作、指标组装成结构化 JSON，可直接入库或回传前端。
+
+八步主干用**顺序边**（取证必须按序），只有审批后是**条件边**（批准才写回，拒绝直接出报告）。
+这种「主干确定、分支收敛」的结构，是合规场景最常用的形态：可预测、可断言、可审计。
+
+> ⚠️ 本例中 `create_reship` 的审批人角色（`customer_service`）与申请人 `U-1001` 同角色，
+> 这是策略表的简化。生产必须增加「禁止自批」校验（`requester != approver`），
+> 或要求第二人复核——否则审批流形同虚设。
+
+@@ code
+def node_approval(state: E2EState):
+    started = time.perf_counter()
+    payload = {
+        "type": "approval_required", "order_id": state["order_id"],
+        "action": "create_reship + write_back_erp", "approver_role": state["proposal"]["approver_role"],
+        "severity": state["analysis"]["severity"], "summary": state["proposal"]["summary"],
+        "options": [o["name"] for o in state["proposal"]["options"]],
+    }
+    decision = interrupt(payload)  # ← 图在这里暂停
+    text = json.dumps(decision, ensure_ascii=False)
+    return {"approval": decision,
+            "messages": [AIMessage(content=f"[approval] {decision.get('decision')} by {decision.get('approver')}")],
+            "trace": [trace_entry("8.approval", started, count_tokens(text), str(decision.get("decision")))]}
+
+
+def route_after_approval(state: E2EState) -> str:
+    return "writeback" if state["approval"].get("decision") == "approve" else "report"
+
+@@ code
+def node_writeback(state: E2EState):
+    started = time.perf_counter()
+    order_id, proposal = state["order_id"], state["proposal"]
+    qty = state["analysis"]["available"]
+    with actor_context("U-1001"):
+        wb = write_back_erp.invoke({"order_id": order_id, "note": proposal["summary"], "status": "ALLOCATED"})
+        rs = create_reship.invoke({"order_id": order_id, "qty": qty, "carrier": "顺丰"})
+        nt = notify_customer.invoke({"order_id": order_id, "channel": "企业微信",
+                                     "message": proposal["customer_message"]})
+    actions = [
+        {"tool": "write_back_erp", "ok": wb.get("written", False), "detail": f"{wb.get('before_status')} → {wb.get('after_status')}"},
+        {"tool": "create_reship", "ok": rs.get("status") == "CREATED", "detail": f"{rs.get('reship_id')} × {rs.get('qty')}"},
+        {"tool": "notify_customer", "ok": nt.get("sent", False), "detail": nt.get("channel")},
+    ]
+    return {"actions": actions,
+            "messages": [tool_msg("write_back_erp", wb, "wb-1")],
+            "trace": [trace_entry("9.writeback", started, count_tokens(json.dumps(actions, ensure_ascii=False)), f"{len(actions)} 个写操作")]}
+
+
+def node_report(state: E2EState):
+    started = time.perf_counter()
+    trace = state.get("trace", [])
+    total_tokens = sum(item["tokens"] for item in trace)
+    metrics = {
+        "steps": len(trace) + 1, "elapsed_ms": round(sum(item["ms"] for item in trace), 1),
+        "tokens": total_tokens, "cost_usd_estimate": round(estimate_cost(total_tokens * 0.7, total_tokens * 0.3, 0.28, 0.42), 6),
+    }
+    report = {
+        "order_id": state["order_id"], "severity": state["analysis"]["severity"],
+        "root_cause": state["analysis"]["root_cause"], "sop_gap": state["analysis"]["sop_gap"],
+        "evidence": state["analysis"]["evidence"],
+        "citations": [{"doc_id": d["doc_id"], "title": d["title"], "version": d["version"]} for d in state["docs"]],
+        "proposal": {"recommended": state["proposal"]["recommended"], "summary": state["proposal"]["summary"]},
+        "approval": state["approval"],
+        "actions": state.get("actions", []),
+        "metrics": metrics,
+    }
+    text = f"[report] {report['order_id']} {report['severity']} 处置完成：{report['proposal']['recommended']}"
+    return {"report": report, "messages": [AIMessage(content=text)],
+            "trace": [trace_entry("10.report", started, count_tokens(text), "结构化报告")]}
+
+@@ code
+builder = StateGraph(E2EState)
+builder.add_node("intake", node_intake)
+builder.add_node("erp", node_erp)
+builder.add_node("wms", node_wms)
+builder.add_node("mes", node_mes)
+builder.add_node("sop", node_sop)
+builder.add_node("analyze", node_analyze)
+builder.add_node("propose", node_propose)
+builder.add_node("approval", node_approval)
+builder.add_node("writeback", node_writeback)
+builder.add_node("report", node_report)
+
+builder.add_edge(START, "intake")
+for src, dst in [("intake", "erp"), ("erp", "wms"), ("wms", "mes"), ("mes", "sop"),
+                 ("sop", "analyze"), ("analyze", "propose"), ("propose", "approval")]:
+    builder.add_edge(src, dst)
+builder.add_conditional_edges("approval", route_after_approval, {"writeback": "writeback", "report": "report"})
+builder.add_edge("writeback", "report")
+builder.add_edge("report", END)
+
+app = builder.compile(checkpointer=InMemorySaver())
+print("节点：", [n for n in app.get_graph().nodes if not n.startswith("__")])
+print("边数：", len(app.get_graph().edges))
+
+@@ md
+## 4. 运行：先暂停，再恢复
+
+第一次 `invoke` 会跑完 1–7 步并停在 `interrupt`。此时必须做三件断言：
+① `__interrupt__` 存在且带审批人；② `actions` 为空；③ 审计库无写操作、消息无「已退款/已写回」。
+第 ③ 条是本案例的**硬约束**：任何绕过审批的写操作都会让 Notebook 直接失败。
+
+恢复用 `Command(resume=决策)`，图从 `interrupt` 处继续执行写回与报告；随后 `verify_audit_chain()`
+重算每条 hash 与 `prev_hash`，任何篡改或插入都会被发现。
+
+@@ code
+config = {"configurable": {"thread_id": "E2E-SO20240512001"}}
+audit_baseline = data.query("SELECT COALESCE(MAX(id), 0) AS m FROM audit_log")[0]["m"]
+
+state1 = app.invoke({"order_id": "SO20240512001"}, config)
+paused = state1["__interrupt__"][0].value
+print("图已暂停，审批请求：")
+kv({"order_id": paused["order_id"], "action": paused["action"],
+    "approver_role": paused["approver_role"], "severity": paused["severity"]})
+print("方案摘要：", paused["summary"])
+
+paused_text = " ".join(str(m.content) for m in state1["messages"])
+assert "已退款" not in paused_text and "已写回" not in paused_text, "未审批就出现了写回字样"
+assert state1.get("actions", []) == [], "未审批就出现了写操作"
+assert data.query("SELECT COUNT(*) AS n FROM audit_log WHERE action IN ('create_reship','write_back_erp')")[0]["n"] == 0
+print("✓ 未审批：无 actions、无写操作审计、无已完成字样；下一节点 =", app.get_state(config).next)
+
+@@ code
+decision = {"decision": "approve", "approver": "U-1001", "note": "同意分批交付 + 仓间调拨"}
+state2 = app.invoke(Command(resume=decision), config)
+
+ok, total = data.verify_audit_chain()
+rows = data.query("SELECT actor, action, target FROM audit_log WHERE id > ? ORDER BY id", (audit_baseline,))
+print(f"审计链校验：{ok}，共 {total} 条；本案例新增 {len(rows)} 条")
+table(rows, columns=["actor", "action", "target"])
+assert ok, "审计链被破坏"
+assert rows and all(r["actor"] == "U-1001" for r in rows), "审计 actor 必须是真实操作人"
+assert {r["action"] for r in rows} >= {"create_reship", "write_back_erp", "notify_customer"}
+
+@@ md
+## 5. 完整轨迹、每步指标与结构化报告
+
+到这里，8 步全部跑完。下面依次输出：消息轨迹 → 每步耗时/token → 报告正文 → 引用。
+
+注意报告里的 `citations` 全部来自第 4 步检索到的 SOP `doc_id`，不是模型编的——
+「结论有出处」是端到端案例的底线。
+
+@@ code
+print("── 消息轨迹 ──")
+show_messages(state2["messages"])
+print("\n── 每步耗时 / token ──")
+table(state2["trace"], columns=["step", "ms", "tokens", "summary"])
+print("\n── 报告指标 ──")
+kv(state2["report"]["metrics"])
+
+report = state2["report"]
+print("── 结构化报告 ──")
+kv({"order_id": report["order_id"], "severity": report["severity"],
+    "root_cause": report["root_cause"], "sop_gap（含安全库存）": report["sop_gap"]})
+print("证据：")
+for line in report["evidence"]:
+    print("  ·", line[:96])
+print("引用：")
+table(report["citations"], columns=["doc_id", "title", "version"])
+print("动作：")
+table(report["actions"], columns=["tool", "ok", "detail"])
+print("审批：", report["approval"])
+
+assert report["citations"] and all(c["doc_id"] for c in report["citations"])
+assert all(a["ok"] for a in report["actions"])
+
+@@ md
+## 6. 自主版：DeepAgents 与两版对比
+
+同一个任务，换一种编排：`create_deep_agent` 给模型工具与子 Agent，由模型自己决定「先查什么、要不要派子 Agent」。
+这里配一个 `sop_researcher` 子 Agent，验证「任务委派（task 工具）」确实发生。
+两版用的是同一批只读工具、同一份数据；差别在**谁决定下一步**。
+
+| 维度 | LangGraph 确定性编排 | DeepAgents 自主编排 |
+| --- | --- | --- |
+| 步骤 | 固定 8 节点，顺序可预测 | 模型决定调用哪些工具、是否派子 Agent |
+| 本次 LLM 调用 | 1 次（只写客户话术） | 多次（规划 + 工具轮次 + 总结） |
+| 可断言性 | 每步都能断言（actions 为空、审计 actor） | 只能断言最终结果与工具调用集合 |
+| 异常覆盖 | 新异常要改图 | 给新工具/新提示即可探索 |
+| 合规与审计 | 强（节点级埋点、审批点固定） | 弱（需额外中间件埋点） |
+| 成本/延迟 | 低 | 高（多轮 token） |
+| 适用 | 高频、SOP 明确、强合规 | 长尾、探索性、需求多变 |
+
+结论：**生产主干用确定性图，长尾探索用 DeepAgents**；两者共享同一批工具与审计层，
+不要让「自主」绕过审批——`interrupt_on` 或工具内 `ApprovalRequired` 都行。
+
+@@ code
+from deepagents import create_deep_agent
+
+autonomous_model = get_model(script=[
+    {"content": "先把 SOP 检索交给子 Agent",
+     "tool_calls": [{"name": "task", "args": {"description": "检索库存不足 SOP，返回 doc_id 与处置优先级",
+                                              "subagent_type": "sop_researcher"}}]},
+    "子 Agent 结论：SOP-INVENTORY-SHORTAGE 要求先算净缺口，优先仓间调拨/分批交付。",
+    {"content": "", "tool_calls": [{"name": "query_order", "args": {"order_id": "SO20240512001"}}]},
+    {"content": "", "tool_calls": [{"name": "query_inventory", "args": {"sku": "SKU-1001", "warehouse": "WH-SH-01"}}]},
+    "结论：缺口 14 台，建议分批交付 + 仓间调拨；写回需人工审批，不由我直接执行。",
+])
+
+started = time.perf_counter()
+auto_agent = create_deep_agent(
+    model=autonomous_model,
+    tools=[query_order, query_inventory, query_production, search_knowledge],
+    system_prompt="你是电商履约助手。先取证再给方案；禁止直接写业务系统，写操作必须转人工审批。",
+    subagents=[{"name": "sop_researcher", "description": "检索 SOP 并给出处置依据",
+                "prompt": "你是 SOP 检索助手，回答必须引用 doc_id。"}],
+)
+auto_out = auto_agent.invoke({"messages": [HumanMessage(content="处理订单 SO20240512001 的库存不足异常")]})
+auto_ms = round((time.perf_counter() - started) * 1000, 1)
+auto_tokens = count_message_tokens(auto_out["messages"])
+print(f"DeepAgents 完成：消息 {len(auto_out['messages'])} 条，LLM 调用 {getattr(autonomous_model, 'call_count', 'n/a')} 次，"
+      f"耗时 {auto_ms}ms，token≈{auto_tokens}")
+show_messages(auto_out["messages"][:8])
+
+cmp_rows = [
+    {"维度": "编排方式", "LangGraph": "固定 8 节点 + 条件边", "DeepAgents": "模型自主决定步骤"},
+    {"维度": "本次消息/节点数", "LangGraph": len(state2["trace"]), "DeepAgents": len(auto_out["messages"])},
+    {"维度": "LLM 调用次数", "LangGraph": 1, "DeepAgents": getattr(autonomous_model, "call_count", "n/a")},
+    {"维度": "审批点", "LangGraph": "interrupt 显式节点", "DeepAgents": "提示约束（生产改 interrupt_on）"},
+    {"维度": "可断言性", "LangGraph": "每步可断言（actions/审计）", "DeepAgents": "主要断言最终结果"},
+    {"维度": "适用场景", "LangGraph": "高频、SOP 明确、强合规", "DeepAgents": "长尾、探索性、需求多变"},
+]
+table(cmp_rows)
+print("注：离线模式没有真实模型延迟，耗时数字不代表线上；线上 LLM 轮次差异会放大成本差距。")
+print("两种编排都遵守同一条底线：写操作必须经过人工审批。")
+
+@@ md
+## 小结
+
+1. 端到端链路的价值不在「调通 8 个接口」，而在**不变量**：未审批不得写回，写回必须留痕。
+2. 取证节点统一带 `actor_context`，审计 actor 才是真实操作人；`verify_audit_chain()` 可验证未被篡改。
+3. 归因用规则 + 证据，模型只负责话术；这样换模型不会让结论漂移，引用全部来自 SOP `doc_id`。
+4. `interrupt` + `Command(resume)` 把「人工审批」变成图里的一个真实暂停点，checkpointer 负责断点。
+5. LangGraph 适合高频、强合规的主干；DeepAgents 适合长尾探索。两者共享工具与审计，审批底线一致。
+
+## 练习
+
+1. 给图增加「拒绝」分支的完整处理：拒绝后生成替代方案（改期/取消），并断言拒绝路径不产生任何写操作。
+2. 把 `InMemorySaver` 换成 `SqliteSaver`，模拟进程重启：在 `interrupt` 后退出，重新加载 checkpointer 再 `Command(resume)`。
+3. 给报告增加「复盘记录」字段：P0/P1 必须包含根因、责任团队、改进项，并设计对应的数据表结构。

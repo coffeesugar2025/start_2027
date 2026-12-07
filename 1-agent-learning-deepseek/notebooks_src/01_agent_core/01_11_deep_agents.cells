@@ -1,0 +1,258 @@
+@@ md
+# 01_11 Deep Agents：把「规划 + 文件系统 + 子代理」打包
+
+> `deepagents` 是构建在 `create_agent` 之上的**增强封装**：
+> 开箱给 Agent 三样"长任务"必需的能力 —— **文件系统（当草稿纸）、任务规划、子代理**。
+
+| 能力 | 默认提供 | 作用 |
+| --- | --- | --- |
+| **Filesystem** | `ls / read_file / write_file / edit_file / delete / glob / grep` | 把长内容**写到文件**，上下文只留摘要（天然的上下文工程） |
+| **Planning** | 需显式挂 `TodoListMiddleware` | 把任务拆成 todo，逐项完成、可追踪 |
+| **SubAgents** | `task(description, subagent_type)` | 主代理派活给子代理，子代理有独立上下文与工具 |
+| **Skills** | `skills=[目录]` | 渐进式加载领域技能（见 01_09） |
+| **Memory** | `memory=[AGENTS.md]` | 项目约定/长期偏好自动注入 |
+| **Interrupt** | `interrupt_on={工具: True}` | 高危工具执行前人工审批 |
+
+设计哲学：**上下文要省着用**。长文档写进文件、长任务拆成子代理、领域知识按需加载。
+
+@@ code
+import inspect
+import json
+import pathlib
+import warnings
+
+warnings.filterwarnings("ignore")
+
+from deepagents import create_deep_agent
+from langchain.agents.middleware import TodoListMiddleware
+from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+from agent_learning.config import settings
+from agent_learning.enterprise import actor_context
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, section, show_messages, table
+from agent_learning.offline import FakeChatModel, scripted_model
+from agent_learning.tools import query_inventory, query_order, refund_order
+
+banner("01_11 Deep Agents", "filesystem / todo / subagents / skills / memory / interrupt_on")
+print(describe(get_model()))
+
+section("create_deep_agent 的关键参数")
+params = inspect.signature(create_deep_agent).parameters
+table([{"参数": name, "默认值": str(p.default)[:40]} for name, p in params.items()
+       if name in {"model", "tools", "system_prompt", "middleware", "subagents", "skills",
+                   "memory", "permissions", "backend", "interrupt_on", "checkpointer", "store"}])
+
+@@ md
+## 1. 最小 Deep Agent：和 `create_agent` 一样简单
+
+`create_deep_agent` 返回的仍是**编译后的 LangGraph 图**，调用方式与 `create_agent` 完全一致。
+但它的状态多了 `files`（文件系统）——这是"草稿纸"的存放处。
+
+离线演示：`FakeChatModel()` 的 smart 模式会自己挑一个工具、抠参数、拿到结果后总结。
+
+@@ code
+mini = create_deep_agent(
+    FakeChatModel(),
+    tools=[query_order],
+    system_prompt="你是电商履约专家，先取证再结论。",
+)
+mini_res = mini.invoke({"messages": [{"role": "user", "content": "查一下订单 SO20240512001 的状态"}]})
+
+show_messages(mini_res["messages"], max_len=100)
+print("\n状态里的 key：", list(mini_res.keys()))
+print("files（虚拟文件系统）：", json.dumps(mini_res.get("files", {}), ensure_ascii=False)[:200])
+print("\n图节点：", [n for n in mini.get_graph().nodes if not n.startswith("__")])
+
+@@ md
+## 2. Filesystem：把长内容"写出去"，上下文只留指针
+
+Deep Agent 的 `write_file / read_file` 操作的是**状态里的虚拟文件系统**（默认 `StateBackend`），
+也可以换成真实磁盘或对象存储的 backend。
+
+为什么这是上下文工程的关键？因为**长计划、长报告、长日志都不该挤在消息里**：
+
+```
+消息里：write_file("/plans/so001.md", 3000 字计划) → ToolMessage: "Updated file"
+后续需要时：read_file("/plans/so001.md") → 只读需要的片段
+```
+
+@@ code
+fs_model = scripted_model(
+    {"content": "", "tool_calls": [{"name": "write_file",
+                                    "args": {"file_path": "/plans/so001.md",
+                                             "content": "# SO20240512001 处置计划\n1. 查订单与库存（已完成）\n2. 确认缺口 14 件\n3. 补发 14 件 + 改期至 5-16\n4. 通知客户并写回 ERP"},
+                                    "id": "f1"}]},
+    {"content": "", "tool_calls": [{"name": "read_file", "args": {"file_path": "/plans/so001.md"}, "id": "f2"}]},
+    "计划已归档到 /plans/so001.md：补发 14 件 + 改期至 5-16，并通知客户。",
+)
+fs_agent = create_deep_agent(fs_model, tools=[query_order])
+fs_res = fs_agent.invoke({"messages": [{"role": "user", "content": "为 SO20240512001 写一份处置计划并确认归档"}]})
+
+show_messages(fs_res["messages"], max_len=80)
+files = fs_res.get("files", {})
+table([{"文件": path, "字符数": len(meta["content"]), "创建时间": str(meta.get("created_at", ""))[:19]}
+       for path, meta in files.items()])
+print("\n文件内容预览：")
+print(files["/plans/so001.md"]["content"][:160])
+
+@@ md
+## 3. 任务规划：`write_todos`
+
+长任务最大的失败模式是"做着做着忘了目标"。Todo 把目标显式化，且状态可查。
+
+> 版本说明：`deepagents 0.7.x` 默认不再内置 todo 工具，需要显式挂 `TodoListMiddleware()`
+> （这正是"中间件可组合"的体现：能力按需装配，而不是一次塞满）。
+
+@@ code
+todo_model = scripted_model(
+    {"content": "", "tool_calls": [{"name": "write_todos", "args": {"todos": [
+        {"content": "查询订单与库存，确认缺口", "status": "completed"},
+        {"content": "按 SOP 判定补发/拆单/改期", "status": "in_progress"},
+        {"content": "生成客户话术并写回 ERP", "status": "pending"},
+    ]}, "id": "t1"}]},
+    "已建立 3 步计划，当前在第 2 步。",
+)
+todo_agent = create_deep_agent(todo_model, tools=[query_order, query_inventory],
+                               middleware=[TodoListMiddleware()])
+todo_res = todo_agent.invoke({"messages": [{"role": "user", "content": "规划一下 SO20240512001 的处置"}]})
+
+table([{"#": i + 1, "任务": t["content"], "状态": t["status"]} for i, t in enumerate(todo_res.get("todos") or [])])
+print("\n模型输出：", todo_res["messages"][-1].content)
+print("状态 key 增加：", [k for k in todo_res.keys() if k not in {"messages", "files"}])
+
+@@ md
+## 4. SubAgents：主代理派活，子代理独立上下文
+
+`subagents=[{"name", "description", "prompt"}]` 会注册一个 `task` 工具。
+主代理调用 `task(description=..., subagent_type="researcher")` 时：
+
+- 子代理拿到**独立的上下文**（只有 description，看不到主对话）；
+- 子代理可用自己的工具（可在配置里给 `tools`）；
+- 返回结论给主代理，**中间步骤不污染主上下文**。
+
+这与 01_05 的"SubAgent as Tool"是同一思想，只是 deepagents 把它做成了内置协议。
+
+@@ code
+main_model = scripted_model(
+    {"content": "", "tool_calls": [{"name": "task",
+                                    "args": {"description": "查 SO20240512001 的订单与库存缺口",
+                                             "subagent_type": "researcher"},
+                                    "id": "m1"}]},
+    "汇总：researcher 报缺口 14 件，建议补发 14 件 + 改期至 5-16。",
+)
+# 子代理可以有自己的 model / tools / system_prompt（SubAgent 支持这些字段）
+sub_model = scripted_model(
+    {"content": "", "tool_calls": [{"name": "query_order", "args": {"order_id": "SO20240512001"}, "id": "s1"}]},
+    "调研结论：订单 PAID，承诺 5-15，SKU-1001 可用 6 件 / 需求 20 件（缺口 14）。",
+)
+main_agent = create_deep_agent(
+    main_model,
+    tools=[query_order],
+    subagents=[{"name": "researcher", "description": "负责查证订单与库存事实",
+                "system_prompt": "你是调研子代理，只负责取证并给出结论摘要。",
+                "model": sub_model, "tools": [query_order, query_inventory]}],
+)
+sub_res = main_agent.invoke({"messages": [{"role": "user", "content": "评估 SO20240512001 能否按期交付"}]})
+show_messages(sub_res["messages"], max_len=110)
+
+@@ md
+## 5. Skills 与 Memory：领域知识与项目约定
+
+| 参数 | 传什么 | 效果 |
+| --- | --- | --- |
+| `skills=[目录]` | 含 `SKILL.md` 的目录 | 注入 `SkillsMiddleware`，索引常驻、正文按需加载 |
+| `memory=[文件]` | `AGENTS.md` 之类的约定文件 | 注入 `MemoryMiddleware`，跨会话复用项目规则 |
+
+两者都是**中间件**：从图节点就能看出来（`SkillsMiddleware.before_model` / `MemoryMiddleware.before_agent`）。
+这也说明：deepagents 的能力不是"魔法"，是**可插拔的中间件组合**。
+
+@@ code
+from agent_learning.config import ARTIFACTS_DIR
+
+# 用绝对路径：Jupyter 内核的工作目录是 notebooks/ 下的子目录，相对路径会写错地方
+demo_root = pathlib.Path(ARTIFACTS_DIR) / "deep_demo"
+(demo_root / "skills" / "refund-sop").mkdir(parents=True, exist_ok=True)
+(demo_root / "skills" / "refund-sop" / "SKILL.md").write_text(
+    "---\nname: refund-sop\ndescription: 退款审批 SOP：金额分级、审批人与话术\n---\n\n"
+    "# 退款 SOP\n\n- ≤5000 元：客服直接发起\n- 5000-50000 元：财务经理审批\n- >50000 元：财务 + 运维主管双签\n",
+    encoding="utf-8")
+agents_md = demo_root / "AGENTS.md"
+agents_md.write_text("# 项目约定\n\n- 所有退款必须留痕并写审计\n- 对外话术不得承诺具体到账时间\n", encoding="utf-8")
+
+sk_agent = create_deep_agent(
+    scripted_model("按 refund-sop：12800 元属于 5000-50000 区间，需财务经理审批；对外话术不承诺具体到账时间。"),
+    tools=[],
+    skills=[str(demo_root / "skills")],
+    memory=[str(agents_md)],
+)
+sk_res = sk_agent.invoke({"messages": [{"role": "user", "content": "12800 的退款要走谁审批？"}]})
+print("注入的中间件节点：", [n for n in sk_agent.get_graph().nodes if "Middleware" in n])
+print("消息数：", len(sk_res["messages"]))
+print("答复：", str(sk_res["messages"][-1].content)[:120])
+print("\n技能目录结构：")
+for p in sorted(demo_root.rglob("*")):
+    if p.is_file():
+        print(f"  · {p.relative_to(demo_root)}")
+
+@@ md
+## 6. `interrupt_on`：高危工具执行前停一下
+
+`interrupt_on={"refund_order": True}` 会在工具执行前触发 `interrupt`，
+机制与 01_08 完全一致（`__interrupt__` + `Command(resume=...)`）。
+区别只是：deep agent 把它做成了一个参数。
+
+@@ code
+hitl_agent = create_deep_agent(
+    scripted_model({"content": "", "tool_calls": [{"name": "refund_order",
+                                                    "args": {"order_id": "SO20240512001", "amount": 1200},
+                                                    "id": "r1"}]},
+                   "退款已提交。"),
+    tools=[refund_order],
+    interrupt_on={"refund_order": True},
+    checkpointer=InMemorySaver(),
+)
+cfg = {"configurable": {"thread_id": "deep-hitl"}}
+with actor_context("U-1001"):
+    paused = hitl_agent.invoke({"messages": [{"role": "user", "content": "给 SO20240512001 退款 1200 元"}]}, config=cfg)
+
+action = paused["__interrupt__"][0].value["action_requests"][0]
+print("待审批：", action["name"], json.dumps(action["args"], ensure_ascii=False))
+
+with actor_context("U-1001"):
+    done = hitl_agent.invoke(Command(resume={"decisions": [{"type": "approve"}]}), config=cfg)
+print("审批后：", str(done["messages"][-1].content)[:60])
+print("files 仍然保留：", list(done.get("files", {}).keys()))
+
+@@ md
+## 7. 离线 vs 真实模型：什么时候该用 Deep Agents
+
+| 场景 | 离线（FakeChatModel/scripted） | 真实模型 |
+| --- | --- | --- |
+| 验证工具链、状态结构、审批流程 | ✅ 首选（确定性、快、免费） | 不必 |
+| 验证"模型会不会自己规划 todo" | ⚠️ 测不出来（脚本是人写的） | ✅ 必须 |
+| 验证子代理委派是否合理 | ⚠️ 只能验协议 | ✅ 必须 |
+| 上线前回归 | ✅ 用固定脚本做基线 | ✅ 真实模型做质量评估 |
+
+**结论**：离线脚本用来**验证机制**，真实模型用来**验证智能**。
+本教程所有 Notebook 都按这个分工设计——你接上真实模型后，代码不用改，结论会更真实。
+
+真实模型建议：`get_model("reasoning")` 做主代理（规划/委派），`get_model("fast")` 做子代理（取证）；
+文件系统 backend 换成持久化实现；`interrupt_on` 覆盖所有写操作。
+
+@@ md
+## 小结
+
+- **Deep Agents = `create_agent` + 中间件组合**：filesystem、todo、subagents、skills、memory、interrupt 都是可插拔能力，图节点能直接看出来。
+- **Filesystem 是上下文工程的利器**：长计划/长报告写文件，消息里只留一句 `Updated file`，需要时再 `read_file`。
+- **Todo 需要显式挂 `TodoListMiddleware`**（0.7.x 默认不带）：长任务把目标显式化，状态可查、可追踪。
+- **SubAgents 用 `task(description, subagent_type)` 派活**，子代理独立上下文、独立工具，中间步骤不污染主代理。
+- **`interrupt_on` 把 HITL 变成参数**：高危写操作执行前必须停一下，机制与 01_08 的 `interrupt` 完全一致。
+
+## 练习
+
+1. 给 `main_agent` 增加第二个子代理 `ops_checker`（工具 `query_alerts`），让主代理根据任务类型选择 `subagent_type`，并打印子代理调用轨迹。
+2. 把 filesystem backend 换成真实磁盘目录（参考 `deepagents` 的 backend 参数），验证 `write_file` 是否落到磁盘，并说明生产上如何做路径白名单。
+3. 组合"todo + filesystem + interrupt"完成一个完整任务：规划 → 写计划文件 → 退款前审批 → 写回结论文件；统计总消息数与 token，对比不用 deep agent 的实现。

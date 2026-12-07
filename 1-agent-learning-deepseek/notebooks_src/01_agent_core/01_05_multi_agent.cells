@@ -1,0 +1,294 @@
+@@ md
+# 01_05 多 Agent：Supervisor、SubAgent、Handoff、Fan-out
+
+> 单 Agent 的瓶颈不是"能力"，而是**上下文与职责**：
+> 一个 prompt 里塞订单、告警、话术、合规，模型会互相干扰、工具会互相打架。
+
+多 Agent 的本质是**拆分上下文与权限**，而不是"多几个模型一起聊天"。
+
+| 形态 | 控制流 | 适合 | 代价 |
+| --- | --- | --- | --- |
+| **Supervisor（主管路由）** | 主管决策 → 派给专家 → 回到主管 | 任务需要多领域协作 | 主管是单点，路由质量决定上限 |
+| **SubAgent as Tool** | 专家被当成一个工具调用 | 专家能力可复用、结论要汇总 | 子代理看不到主对话全貌 |
+| **Handoff（交接）** | 控制权转移，专家直接面对用户 | 客服转技术、分期处理 | 容易"踢皮球"，上下文需显式传递 |
+| **Fan-out（并行）** | 同一任务拆多路并行，最后汇总 | 批量取证、多维评估 | 结果合并与失败隔离要设计 |
+
+@@ code
+import json
+import time
+from operator import add
+
+from langchain.agents import create_agent
+from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.tools import tool
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, Send
+from pydantic import BaseModel, Field
+from typing import Annotated, Literal, TypedDict
+
+from agent_learning.config import settings
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, section, show_messages, table
+from agent_learning.offline import scripted_model
+from agent_learning.tools import query_alerts, query_inventory, query_order, query_service, search_knowledge
+
+banner("01_05 多 Agent", "Supervisor / SubAgent-as-Tool / Handoff / Fan-out")
+print(describe(get_model()))
+
+@@ md
+## 1. 先定义三个"专家"，每个只拿自己需要的工具
+
+关键设计：**工具子集 = 权限边界**。
+电商专家看不到告警工具，运维专家碰不到退款工具——这比在一个 prompt 里写"不要调退款"可靠一万倍。
+
+@@ code
+def make_ecom_agent():
+    """电商履约专家：订单 + 库存 + SOP。"""
+    model = scripted_model(
+        {"content": "", "tool_calls": [{"name": "query_order", "args": {"order_id": "SO20240512001"}, "id": "e1"}]},
+        {"content": "", "tool_calls": [{"name": "query_inventory", "args": {"sku": "SKU-1001"}, "id": "e2"}]},
+        "履约结论：SO20240512001 可用 6 件 < 需求 20 件，缺口 14 件，5-15 前无法齐套，建议补发+改期。",
+    )
+    return create_agent(model, tools=[query_order, query_inventory], name="ecom_agent",
+                        system_prompt="你是电商履约专家，只负责订单/库存/交付判断。")
+
+
+def make_ops_agent():
+    """运维专家：服务档案 + 告警 + SOP。"""
+    model = scripted_model(
+        {"content": "", "tool_calls": [{"name": "query_alerts", "args": {"alert_id": "ALERT-9002"}, "id": "o1"}]},
+        {"content": "", "tool_calls": [{"name": "query_service", "args": {"service": "order-service"}, "id": "o2"}]},
+        "运维结论：order-service 触发 ALERT-9002（P99 2.1s，超 SLO 800ms），根因疑似库存服务超时。",
+    )
+    return create_agent(model, tools=[query_alerts, query_service], name="ops_agent",
+                        system_prompt="你是运维专家，只负责服务健康与告警研判。")
+
+
+def make_comms_agent():
+    """客户沟通专家：无工具，只写话术。"""
+    model = scripted_model("客户话术：因库存临时短缺，您订单的 14 件将分两批发出，首批今日出库，剩余 5-16 前送达。")
+    return create_agent(model, tools=[], name="comms_agent", system_prompt="你是客户沟通专家，只写对外话术。")
+
+table([
+    {"专家": "ecom_agent", "工具": "query_order / query_inventory", "产出": "履约结论"},
+    {"专家": "ops_agent", "工具": "query_alerts / query_service", "产出": "运维研判"},
+    {"专家": "comms_agent", "工具": "（无）", "产出": "客户话术"},
+])
+
+@@ md
+## 2. Supervisor：模型决策"下一步找谁"
+
+Supervisor 本身**不干活**，只做一件事：看已有报告，决定 `next = ecom | ops | comms | finish`。
+用结构化输出（`RouteDecision`）把决策变成可校验的字段，再用 `Command(goto=...)` 路由。
+
+> 为什么要 `finish` + **轮次上限**？因为路由也是模型决策，一样会打转。
+> 生产里这条上限通常配 `ModelCallLimitMiddleware` 或预算守卫。
+
+@@ code
+class RouteDecision(BaseModel):
+    next: Literal["ecom", "ops", "comms", "finish"] = Field(description="下一个执行的专家")
+    reason: str = Field(description="一句话说明为什么")
+
+
+class TeamState(TypedDict, total=False):
+    task: str
+    reports: Annotated[list[str], add]
+    trail: Annotated[list[str], add]
+    answer: str
+
+
+sup_model = get_model(script=[
+    json.dumps({"next": "ecom", "reason": "先确认订单与库存事实"}, ensure_ascii=False),
+    json.dumps({"next": "ops", "reason": "客户提到系统卡顿，需要运维研判"}, ensure_ascii=False),
+    json.dumps({"next": "comms", "reason": "已有事实，需要对外话术"}, ensure_ascii=False),
+    json.dumps({"next": "finish", "reason": "三类报告齐全"}, ensure_ascii=False),
+])
+
+
+def supervisor(state: TeamState) -> Command:
+    hops = sum(1 for t in state.get("trail", []) if t.startswith("supervisor"))
+    if hops >= 4:
+        return Command(goto="finish", update={"trail": ["supervisor → 达到轮次上限，强制收敛"]})
+    decision = sup_model.with_structured_output(RouteDecision).invoke([
+        SystemMessage("你是团队主管：根据已有报告决定下一个专家，报告齐全则 finish。"),
+        HumanMessage(f"任务：{state['task']}\n已有报告：{state.get('reports', [])}"),
+    ])
+    return Command(goto=decision.next, update={"trail": [f"supervisor → {decision.next}（{decision.reason}）"]})
+
+@@ code
+def _expert_node(name, factory):
+    def node(state: TeamState) -> Command:
+        res = factory().invoke({"messages": [HumanMessage(state["task"])]})
+        report = f"{name}: {res['messages'][-1].content}"
+        return Command(goto="supervisor", update={"reports": [report], "trail": [f"{name} 完成（{len(res['messages'])} 条消息）"]})
+    return node
+
+
+def finish_node(state: TeamState) -> dict:
+    return {"answer": "\n".join(state["reports"])}
+
+
+team = StateGraph(TeamState)
+team.add_node("supervisor", supervisor)
+team.add_node("ecom", _expert_node("ecom", make_ecom_agent))
+team.add_node("ops", _expert_node("ops", make_ops_agent))
+team.add_node("comms", _expert_node("comms", make_comms_agent))
+team.add_node("finish", finish_node)
+team.add_edge(START, "supervisor")
+team.add_edge("finish", END)
+team_app = team.compile()
+
+section("Supervisor 实跑")
+result = team_app.invoke({"task": "SO20240512001 交付异常 + 客户反馈系统卡顿，给我完整处置方案", "reports": [], "trail": []})
+table([{"#": i + 1, "轨迹": t} for i, t in enumerate(result["trail"])])
+print("\n最终答复：")
+print(result["answer"][:400])
+
+@@ md
+## 3. SubAgent as Tool：把专家"函数化"
+
+与 Supervisor 的区别：**专家结论回到调用方（主管/主 Agent），而不是接管控制流**。
+实现就是给子代理套一个 `@tool`——模型看到的是一个工具，实际背后是一个完整 Agent。
+
+好处：可直接嵌进 `create_agent`，无需自己写图；
+坏处：子代理看不到主对话的全部历史，**必须在参数里把必要上下文传进去**。
+
+@@ code
+@tool("ask_ecom_agent")
+def ask_ecom_agent(question: str) -> str:
+    """把履约问题交给电商专家，返回结论摘要（含订单/库存事实）。"""
+    res = make_ecom_agent().invoke({"messages": [HumanMessage(question)]})
+    return str(res["messages"][-1].content)
+
+
+lead_model = get_model(script=[
+    {"content": "", "tool_calls": [{"name": "ask_ecom_agent", "args": {"question": "SO20240512001 库存够吗？给处置建议"}, "id": "l1"}]},
+    "综合结论：电商专家判定缺口 14 件，建议补发 14 件 + 拆单交付，并同步客户话术。",
+])
+lead = create_agent(lead_model, tools=[ask_ecom_agent], name="lead", system_prompt="你是交付主管，可以调用专家。")
+lead_res = lead.invoke({"messages": [HumanMessage("SO20240512001 还能按时交付吗")]})
+
+show_messages(lead_res["messages"], max_len=120)
+print("\n↑ 主管只看到「工具结果」，子代理内部的消息不会污染主管上下文 —— 这就是上下文隔离。")
+
+@@ md
+## 4. Handoff：控制权转移
+
+| | SubAgent as Tool | Handoff |
+| --- | --- | --- |
+| 控制流 | 调用后**返回**调用方 | 控制权**转移**给专家 |
+| 上下文 | 调用方拼参数传入 | 整个会话移交给专家 |
+| 适合 | 取证、计算、可复用能力 | 客服转技术、跨团队接力 |
+| 风险 | 子代理上下文不足 | 踢皮球、责任不清 |
+
+Handoff 的关键是**显式携带交接单据**（谁、为什么、带了什么上下文），否则专家会重新问一遍用户。
+
+@@ code
+class HandoffState(TypedDict, total=False):
+    task: str
+    handoff_note: str
+    answer: str
+
+
+def ecom_stage(state: HandoffState) -> Command:
+    res = make_ecom_agent().invoke({"messages": [HumanMessage(state["task"])]})
+    note = f"来自 ecom_agent：{res['messages'][-1].content}"
+    return Command(goto="ops_stage", update={"handoff_note": note})
+
+
+def ops_stage(state: HandoffState) -> Command:
+    res = make_ops_agent().invoke({"messages": [HumanMessage(f"{state['task']}\n交接单：{state['handoff_note']}")]})
+    return Command(goto="comms_stage", update={"handoff_note": state["handoff_note"] + "\n来自 ops_agent：" + str(res["messages"][-1].content)})
+
+
+def comms_stage(state: HandoffState) -> dict:
+    return {"answer": "对外答复：\n" + state["handoff_note"] + "\n话术：" + str(make_comms_agent().invoke({"messages": [HumanMessage("写话术")]})["messages"][-1].content)}
+
+
+h = StateGraph(HandoffState)
+h.add_node("ecom_stage", ecom_stage)
+h.add_node("ops_stage", ops_stage)
+h.add_node("comms_stage", comms_stage)
+h.add_edge(START, "ecom_stage")
+h.add_edge("comms_stage", END)
+handoff_app = h.compile()
+
+section("Handoff 实跑（ecom → ops → comms，交接单逐段累积）")
+print(handoff_app.invoke({"task": "SO20240512001 交付异常，客户很急"})["answer"][:520])
+
+@@ md
+## 5. Fan-out：同一任务多路并行 + 单点失败隔离
+
+并行做三件事：`Send` 派发 → 各路独立执行 → reducer 汇总。
+**必须处理单点失败**：一路超时/报错不能拖垮整体，要把失败也变成一条结果（`FAILED: 原因`），
+
+这样汇总层才能回答"哪些成功、哪些需要重试"，而不是整个请求 500。
+
+@@ code
+class FanState(TypedDict, total=False):
+    task: str
+    findings: Annotated[list[str], add]
+
+
+def dispatch(state: FanState) -> list[Send]:
+    return [Send("worker", {"topic": t}) for t in ["订单", "库存", "SOP", "财务"]]
+
+
+def worker(state: dict) -> dict:
+    topic = state["topic"]
+    time.sleep(0.1)                      # 模拟一路 100ms 的外部调用
+    try:
+        if topic == "财务":
+            raise TimeoutError("财务系统连接超时 3s")
+        detail = {
+            "订单": "PAID / 承诺 5-15 / 缺口 14 件",
+            "库存": "available=6 safety=15",
+            "SOP": "SOP-ECO-003 要求 2 小时内给出补发方案",
+        }[topic]
+        return {"findings": [f"OK   {topic}: {detail}"]}
+    except Exception as exc:             # 单点失败 → 变成一条结果
+        return {"findings": [f"FAIL {topic}: {type(exc).__name__}: {exc}"]}
+
+
+fan = StateGraph(FanState)
+fan.add_node("dispatch", lambda s: {})
+fan.add_node("worker", worker)
+fan.add_edge(START, "dispatch")
+fan.add_conditional_edges("dispatch", dispatch, ["worker"])
+fan.add_edge("worker", END)
+fan_app = fan.compile()
+
+start = time.perf_counter()
+fan_res = fan_app.invoke({"task": "并行取证", "findings": []})
+elapsed = time.perf_counter() - start
+
+table([{"结果": f} for f in fan_res["findings"]])
+ok = sum(1 for f in fan_res["findings"] if f.startswith("OK"))
+print(f"\n成功 {ok} / 失败 {len(fan_res['findings']) - ok}｜4 路并行耗时 {elapsed:.2f}s（串行至少 0.40s）")
+
+@@ md
+## 6. 多 Agent 的生产账本
+
+| 问题 | 表现 | 对策 |
+| --- | --- | --- |
+| 成本翻倍 | 每个 Agent 都有自己的 system prompt + 历史 | 子代理用**短上下文**（只传任务与必要事实） |
+| 延迟叠加 | Supervisor 串行调度 3 个专家 = 3 次往返 | 无依赖的专家用 `Send` 并行 |
+| 路由打转 | 主管反复派给同一个人 | 轮次上限 + 去重（同一专家不重复派）+ 明确 finish 条件 |
+| 责任不清 | 出错了不知道哪个 Agent 的锅 | 每个阶段写 `trail` / Span，带 `agent_name` 标签 |
+| 权限越界 | 子代理调到了不该调的工具 | **工具子集 = 权限边界**，写操作还要审批 |
+| 上下文污染 | 专家 A 的错误结论被专家 B 当事实 | 报告要带"证据来源"，汇总层做一致性校验 |
+
+@@ md
+## 小结
+
+- **多 Agent 的目的是拆分上下文与权限**，不是堆模型：每个专家只拿自己的工具子集和必要的任务描述。
+- **Supervisor** 用结构化路由（`RouteDecision` + `Command(goto=...)`），必须配轮次上限与明确的 `finish` 条件。
+- **SubAgent as Tool** 是最容易落地的形态（`@tool` 套一个 `create_agent`），代价是子代理看不到主对话全貌。
+- **Handoff** 转移控制权而不是返回结果，关键是**显式交接单**，否则专家会重复劳动、用户会被反复追问。
+- **Fan-out 必须做失败隔离**：一路失败要变成 `FAILED: 原因` 的结果条目，让汇总层能决定重试或降级。
+
+## 练习
+
+1. 给 Supervisor 增加"同一专家连续被派两次 → 强制 finish 并标记 `unresolved`"，用一个刷屏脚本模型验证。
+2. 把 `ask_ecom_agent` 改造成"带超时 + 重试"的工具（用 `agent_learning.enterprise.run_with_timeout` / `retry_call`），说明超时时应该返回什么给主管。
+3. 设计一个"三路并行 + 一路失败"的 fan-out，要求汇总层输出 `成功/失败/需重试` 三类结论，并统计整体成功率为 75% 时的补跑成本。

@@ -1,0 +1,329 @@
+@@ md
+# 05_05 文件与对象存储：沙箱、去重、预签名、断点续传
+
+> Agent 一旦能读写文件，安全边界就从「模型会不会乱说」变成「它能不能删库」。
+> 本节把文件能力拆成两层：**本地沙箱**（限制根目录、大小、后缀）与**对象存储抽象**（S3 风格）。
+
+| 要素 | 本地文件沙箱 | 对象存储（S3 风格） |
+| --- | --- | --- |
+| 协议 | POSIX 路径 + 后缀白名单 | bucket/key + HTTP API（PUT/GET/HEAD） |
+| 鉴权 | 进程身份 + 根目录约束 | AccessKey / IAM / **预签名 URL** |
+| 幂等 | 同路径覆盖写（内容哈希可校验） | 同 key 覆盖写；内容哈希去重 |
+| 失败处理 | 拒绝穿越、拒绝超限、拒绝可执行后缀 | 分片重传、断点续传、URL 过期重签 |
+
+预签名 URL（presigned URL）是本节重点：它把「凭证」换成「一条几分钟内有效的 URL」，
+让前端/第三方**无需拿到密钥**也能直传或下载。
+
+@@ code
+import hashlib
+import hmac
+import json
+import re
+import shutil
+import time
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from agent_learning.config import ARTIFACTS_DIR
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, section, table
+
+banner("05_05 文件与对象存储", "路径沙箱 · 内容哈希去重 · 预签名 URL · 分片断点续传")
+print(describe(get_model()))
+
+SANDBOX_ROOT = ARTIFACTS_DIR / "05_sandbox"
+OBJECT_ROOT = ARTIFACTS_DIR / "05_objects"
+for path in (SANDBOX_ROOT, OBJECT_ROOT):
+    if path.exists():
+        shutil.rmtree(path)
+    path.mkdir(parents=True)
+
+@@ md
+## 1. 本地沙箱：三道闸门
+
+`Path.resolve()` 会把 `..`、符号链接都展开成**绝对真实路径**，这是防穿越的关键：
+
+1. 拒绝绝对路径（`C:\Windows\...`）——调用方只能给相对路径；
+2. `resolve()` 后必须仍在根目录内——挡住 `../../secret.txt` 与符号链接逃逸；
+3. 大小与后缀白名单——挡住「写个 10GB 文件把磁盘打满」和「落一个 `.exe` 再执行」。
+
+注意顺序：**先判穿越，再判后缀**。否则 `../../secret.txt` 会先报「后缀不允许」，
+把真正的攻击意图掩盖掉。
+
+@@ code
+class SandboxError(ValueError):
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+
+
+class PathSandbox:
+    def __init__(self, root: Path, max_bytes: int = 200_000,
+                 allowed_suffixes: tuple[str, ...] = (".txt", ".json", ".md", ".bin")) -> None:
+        self.root = Path(root).resolve()
+        self.max_bytes = max_bytes
+        self.allowed_suffixes = allowed_suffixes
+
+    def resolve(self, relative: str) -> Path:
+        if Path(relative).is_absolute():
+            raise SandboxError("absolute_path_denied", relative)
+        target = (self.root / relative).resolve()
+        if not target.is_relative_to(self.root):  # 关键：resolve 之后再判断
+            raise SandboxError("path_traversal", relative)
+        if target.suffix.lower() not in self.allowed_suffixes:
+            raise SandboxError("suffix_denied", target.suffix)
+        return target
+
+    def write(self, relative: str, data: bytes) -> dict:
+        if len(data) > self.max_bytes:
+            raise SandboxError("size_exceeded", f"{len(data)} > {self.max_bytes}")
+        target = self.resolve(relative)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return {"path": str(target.relative_to(self.root)), "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest()[:16]}
+
+    def read(self, relative: str) -> bytes:
+        return self.resolve(relative).read_bytes()
+
+@@ code
+sandbox = PathSandbox(SANDBOX_ROOT, max_bytes=100_000)
+checks = []
+
+ok = sandbox.write("reports/2024/05.json", b'{"orders": 6}')
+checks.append({"场景": "正常相对路径", "结果": "✓ 写入 " + ok["path"], "code": "-"})
+checks.append({"场景": "读取回显", "结果": sandbox.read("reports/2024/05.json").decode(), "code": "-"})
+
+for label, rel, payload in [
+    ("路径穿越", "../../secret.txt", b"x"),
+    ("绝对路径", "C:\\Windows\\win.ini", b"x"),
+    ("后缀不允许", "run.exe", b"x"),
+    ("超出大小", "big.bin", b"0" * 100_001),
+]:
+    try:
+        sandbox.write(rel, payload)
+        checks.append({"场景": label, "结果": "❌ 未拦截", "code": "-"})
+    except SandboxError as exc:
+        checks.append({"场景": label, "结果": "✓ 已拦截", "code": exc.code})
+
+table(checks, columns=["场景", "结果", "code"])
+assert sum("已拦截" in row["结果"] for row in checks) == 4
+
+@@ md
+## 2. 对象存储抽象：key → etag，内容寻址去重
+
+S3 的核心模型很简单：`bucket` 里放 `key`，每个对象有 `etag`（通常是内容 MD5/SHA256）。
+本节用「本地目录 + 字典」模拟：
+
+- `blobs/{etag}` 存真实字节，**同一份内容只存一次**；
+- `objects[key]` 存元数据（etag、大小、类型），多个 key 可以指向同一个 blob；
+- `refs[etag]` 引用计数，删除 key 时递减，归零才真正删 blob。
+
+这就是「内容哈希去重」：上传 100 份相同的月度报表，磁盘上只有 1 份。
+
+@@ code
+class LocalObjectStore:
+    """S3 风格的最小实现：put / get / head / delete / list / presign。"""
+
+    def __init__(self, root: Path, presign_secret: bytes = b"presign-secret") -> None:
+        self.root = Path(root)
+        (self.root / "blobs").mkdir(parents=True, exist_ok=True)
+        self.objects: dict[str, dict] = {}
+        self.refs: dict[str, int] = {}
+        self.secret = presign_secret
+
+    def put(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> dict:
+        etag = hashlib.sha256(data).hexdigest()
+        blob = self.root / "blobs" / etag
+        if not blob.exists():
+            blob.write_bytes(data)
+        self.refs[etag] = self.refs.get(etag, 0) + 1
+        self.objects[key] = {"key": key, "etag": etag, "size": len(data), "content_type": content_type}
+        return self.objects[key]
+
+    def get(self, key: str) -> bytes:
+        if key not in self.objects:
+            raise KeyError(f"NOSUCHKEY: {key}")
+        return (self.root / "blobs" / self.objects[key]["etag"]).read_bytes()
+
+    def head(self, key: str) -> dict:
+        return dict(self.objects[key])
+
+    def delete(self, key: str) -> None:
+        etag = self.objects.pop(key)["etag"]
+        self.refs[etag] -= 1
+        if self.refs[etag] == 0:
+            (self.root / "blobs" / etag).unlink(missing_ok=True)
+
+    def list(self, prefix: str = "") -> list[dict]:
+        return [v for k, v in sorted(self.objects.items()) if k.startswith(prefix)]
+
+    def blob_count(self) -> int:
+        return len(list((self.root / "blobs").iterdir()))
+
+@@ md
+## 3. 预签名 URL：把「密钥」换成「限时通行证」
+
+生成方式（与 S3 SigV4 同思路，简化为 query 参数）：
+
+```
+expires   = now + ttl
+signature = HMAC-SHA256(secret, f"{method}\n{key}\n{expires}")
+url       = https://oss.local/{key}?method=GET&expires=...&signature=...
+```
+
+服务端收到请求时**重新计算签名**并比对，同时检查 `expires`。三个必须拒绝的场景：
+
+1. **过期**：`now > expires`；
+2. **换 key**：拿 A 的签名去访问 B，签名不匹配；
+3. **换方法**：GET 的签名拿去做 DELETE，签名不匹配。
+
+这就是「最小权限 + 最短有效期」：URL 泄露的损失被限制在「一个对象 + 几分钟 + 一种方法」。
+
+@@ code
+class ObjectStore(LocalObjectStore):
+    def presign(self, key: str, method: str = "GET", ttl: int = 60, now: int | None = None) -> str:
+        expires = int(now if now is not None else time.time()) + ttl
+        sig = hmac.new(self.secret, f"{method}\n{key}\n{expires}".encode(), hashlib.sha256)
+        return (f"https://oss.local/{key}?method={method}&expires={expires}"
+                f"&signature={sig.hexdigest()[:32]}")
+
+    def verify_presign(self, key: str, method: str, expires: str, signature: str,
+                       now: int | None = None) -> tuple[bool, str]:
+        if int(now if now is not None else time.time()) > int(expires):
+            return False, "expired"
+        expected = hmac.new(self.secret, f"{method}\n{key}\n{expires}".encode(),
+                            hashlib.sha256).hexdigest()[:32]
+        if not hmac.compare_digest(expected, signature):
+            return False, "bad_signature"
+        if key not in self.objects:
+            return False, "no_such_key"
+        return True, "ok"
+
+@@ code
+store = ObjectStore(OBJECT_ROOT)
+meta_a = store.put("reports/2024-05.csv", b"order_id,amount\nSO1,12800\n")
+meta_b = store.put("reports/2024-05-copy.csv", b"order_id,amount\nSO1,12800\n")
+print(f"两个 key 的 etag 相同：{meta_a['etag'] == meta_b['etag']}；blob 数量：{store.blob_count()}")
+store.delete("reports/2024-05-copy.csv")
+print(f"删除一个 key 后 blob 仍在（引用计数）：{store.blob_count() == 1}")
+
+url = store.presign("reports/2024-05.csv", "GET", ttl=60)
+parsed = urlparse(url)
+query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+key_from_url = parsed.path.lstrip("/")
+
+cases = [
+    ("有效访问", *store.verify_presign(key_from_url, "GET", query["expires"], query["signature"])),
+    ("已过期", *store.verify_presign(key_from_url, "GET", query["expires"], query["signature"],
+                                    now=int(query["expires"]) + 1)),
+    ("换 key", *store.verify_presign("reports/secret.csv", "GET", query["expires"], query["signature"])),
+    ("换方法", *store.verify_presign(key_from_url, "DELETE", query["expires"], query["signature"])),
+]
+table([{"场景": n, "允许": ok, "原因": why} for n, ok, why in cases])
+print("预签名 URL 示例：", url[:96] + "...")
+
+@@ md
+## 4. 分片上传与断点续传
+
+大文件不能一个 PUT 传完：网络一断就得从头来。S3 的 **Multipart Upload** 把文件切成 N 片：
+
+1. `init`：拿 `upload_id`；
+2. `upload_part`：逐片上传，每片返回 etag；
+3. `complete`：服务端按序拼接，生成最终对象；
+4. 中途失败：用 `upload_id + 已上传分片清单` **续传**，不必重传已完成的分片。
+
+下面模拟「传了 2 片后进程崩溃」，新进程用 manifest 恢复，再传第 3 片并合并。
+
+@@ code
+class MultipartUpload:
+    def __init__(self, store: LocalObjectStore, key: str, part_size: int = 1000,
+                 upload_id: str | None = None) -> None:
+        self.store, self.key, self.part_size = store, key, part_size
+        self.upload_id = upload_id or f"UP-{int(time.time() * 1000) % 100_000}"
+        self.manifest_key = f"_uploads/{self.upload_id}.json"
+        self.parts: dict[int, str] = {}
+
+    def _part_key(self, n: int) -> str:
+        return f"_uploads/{self.upload_id}/part-{n:03d}"
+
+    def _save_manifest(self) -> None:
+        if self.manifest_key in self.store.objects:  # 覆盖前先释放旧 blob，避免引用计数泄漏
+            self.store.delete(self.manifest_key)
+        self.store.put(self.manifest_key,
+                       json.dumps({"key": self.key, "part_size": self.part_size,
+                                   "parts": sorted(self.parts)}).encode(),
+                       "application/json")
+
+    def upload_part(self, n: int, data: bytes) -> str:
+        etag = self.store.put(self._part_key(n), data)["etag"]
+        self.parts[n] = etag
+        self._save_manifest()
+        return etag[:12]
+
+    @classmethod
+    def resume(cls, store: LocalObjectStore, upload_id: str) -> "MultipartUpload":
+        manifest = json.loads(store.get(f"_uploads/{upload_id}.json"))
+        obj = cls(store, manifest["key"], manifest["part_size"], upload_id)
+        obj.parts = {n: "" for n in manifest["parts"]}
+        return obj
+
+    def complete(self) -> dict:
+        if not self.parts:
+            raise ValueError("EMPTY_UPLOAD: 没有已上传分片")
+        if sorted(self.parts) != list(range(1, len(self.parts) + 1)):
+            raise ValueError("MISSING_PART: 分片不连续")
+        data = b"".join(self.store.get(self._part_key(n)) for n in sorted(self.parts))
+        result = self.store.put(self.key, data, "application/octet-stream")
+        for n in self.parts:
+            self.store.delete(self._part_key(n))
+        self.store.delete(self.manifest_key)
+        return result
+
+@@ code
+payload = ("订单异常处置报告｜05_05 分片上传演示｜").encode() * 100
+payload = payload[:2500]
+upload = MultipartUpload(store, "reports/e2e-report.bin", part_size=1000)
+upload.upload_part(1, payload[:1000])
+upload.upload_part(2, payload[1000:2000])
+upload_id = upload.upload_id
+print(f"已传 2 片，upload_id={upload_id}（模拟进程崩溃，对象丢失）")
+del upload
+
+resumed = MultipartUpload.resume(store, upload_id)  # 新进程按 manifest 恢复
+resumed.upload_part(3, payload[2000:])
+result = resumed.complete()
+
+print(f"续传完成：size={result['size']}，etag 与本地哈希一致={result['etag'] == hashlib.sha256(payload).hexdigest()}")
+print(f"读取回验一致={store.get('reports/e2e-report.bin') == payload}")
+print(f"临时分片已清理：{not store.list('_uploads/' + upload_id)}")
+
+@@ md
+## 5. 集成检查表：文件能力的四要素
+
+| 要素 | 本地沙箱 | 对象存储 |
+| --- | --- | --- |
+| 协议 | 相对路径 + 后缀白名单 + 大小上限 | bucket/key + multipart API |
+| 鉴权 | 进程身份 + 根目录约束（`resolve` 后判断） | IAM/STS + 预签名 URL |
+| 幂等 | 覆盖写；内容哈希可校验 | 同 key 覆盖；etag 去重 |
+| 失败处理 | 拒绝穿越/超限/危险后缀 | 分片重传 + manifest 续传 + URL 过期重签 |
+
+三个容易忽略的细节：
+
+1. **`resolve()` 之后**再判根目录，否则挡不住 `..` 与符号链接；
+2. **预签名 URL 必须绑定 method + key + expires**，只签 key 等于允许任意操作；
+3. **分片完成前不能信任 size**，必须按 etag/哈希校验最终对象。
+
+## 小结
+
+1. 文件沙箱的三道闸：绝对路径、路径穿越、大小/后缀；顺序必须是「先穿越后后缀」。
+2. 对象存储用「key → etag」把存储与命名解耦，相同内容只存一份（内容寻址去重）。
+3. 预签名 URL = HMAC(method + key + expires)，必须校验过期、key、method 三者。
+4. 分片上传用 manifest 记录已完成分片，实现断点续传；完成时校验分片连续性与最终哈希。
+5. 引用计数让「删 key」与「删 blob」解耦，避免误删还在被其他 key 使用的数据。
+
+## 练习
+
+1. 给 `PathSandbox` 增加「只读模式」与「单文件最大打开次数」限制，并说明为什么不能只靠后缀白名单。
+2. 把 `ObjectStore` 的预签名改成「一次性 URL」：验证成功后把签名写入已使用集合，重复访问返回 403。
+3. 实现分片上传的「并发上传 + 失败重传」：用 `asyncio` 同时传 3 片，某片失败自动重试 2 次，全部成功后再 complete。

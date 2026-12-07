@@ -1,0 +1,200 @@
+@@ md
+# 00 环境与学习地图
+
+> **Agent 学习知识体系 · 全 6 章 · 50+ Notebook**
+> 目标：从「会调用 `create_agent()`」走到「能独立设计一个 Agent Runtime」。
+
+这是一套**可执行**的教程：每个 Notebook 都能离线跑通（不需要 API Key），
+接上真实模型后，同一份代码直接用于生产验证。
+
+---
+
+## 你会得到什么
+
+| 章节 | 主题 | 产出能力 |
+| --- | --- | --- |
+| 01 | Agent 核心架构 | 手写 Loop、规划、工具、图、多 Agent、记忆、上下文、HITL、MCP、Runtime |
+| 02 | RAG 与知识工程 | 企业知识库：混合检索、重排、增量索引、权限、GraphRAG、Text2SQL |
+| 03 | LLM 与模型工程 | 选型、结构化输出、路由、成本、部署、微调与量化原理 |
+| 04 | 企业级工程能力 | 重试/熔断、断点恢复、RBAC、审批、沙箱、长任务、可观测、部署 |
+| 05 | 企业业务系统集成 | REST、MCP、数据库事务、身份、文件、IM/OA/CRM、端到端案例 |
+| 06 | Agent 评测体系 | 成功率、工具准确率、RAG 质量、成本、性能、稳定性、回归 |
+| 案例 | 电商 + 企业运维 | Vue3 + FastAPI + LangGraph/DeepAgents 的完整可运行系统 |
+
+@@ code
+from agent_learning.config import ROOT, settings
+from agent_learning.models import get_model, describe
+from agent_learning.nb import banner
+
+banner("00 环境与学习地图", "先确认环境，再看地图，最后开始第 1 章")
+
+import sys
+
+print(f"Python  : {sys.version.split()[0]}")
+print(describe(get_model()))
+
+@@ md
+## 1. 两种运行模式（同一份代码）
+
+- **离线模式（默认）**：没有 Key 时自动启用 `FakeChatModel`，输出确定性、可复现，
+  专门用来观察消息序列、状态流转、失败分支。
+- **在线模式**：`.env` 里填任意一家 Key，`get_model()` 直接返回真实模型。
+
+```bash
+# .env 示例（任选其一）
+MODEL_PROVIDER=deepseek
+DEEPSEEK_API_KEY=sk-xxx
+MODEL_NAME=deepseek-chat
+
+# 或者
+MODEL_PROVIDER=openai
+OPENAI_API_KEY=sk-xxx
+MODEL_NAME=gpt-4.1-mini
+```
+
+> ⚠️ 离线模型只保证「流程正确」，不代表真实模型的推理质量。
+> 学习阶段建议先离线跑通流程，再用真实模型验证效果。
+
+@@ code
+from agent_learning.config import settings
+
+print("当前模式 :", settings.mode)
+print("主模型   :", settings.model)
+print("项目根目录:", ROOT)
+
+model = get_model()
+reply = model.invoke("用一句话说明什么是 Agent Loop")
+print("\n模型回复 :", reply.content)
+
+@@ md
+## 2. 项目结构
+
+```
+agent-learning/
+├─ notebooks/            # 交付物：可执行的 ipynb（按章节分目录）
+├─ notebooks_src/        # 源文件：@@ md / @@ code 文本，便于 review 与 diff
+├─ src/agent_learning/   # 共享代码：模型工厂、业务工具、RAG、评测、Runtime
+├─ data/                 # 电商 ERP/WMS/MES 数据 + SOP/运维手册 + 评测集
+├─ apps/                 # 综合案例（Vue3 前端 + FastAPI 后端）
+├─ scripts/              # 构建/执行 Notebook，数据初始化
+└─ pyproject.toml        # uv 管理，Python 3.12
+```
+
+@@ code
+from agent_learning.nb import tree
+from agent_learning.config import ROOT
+
+tree(ROOT, max_depth=1)
+
+@@ md
+## 3. 业务沙盘：一套数据贯穿 6 章
+
+教程不是零散玩具，而是围绕两个真实场景展开：
+
+- **电商履约**：订单 `SO20240512001` 库存不足 → 查 ERP/WMS/MES → 检索 SOP → 给方案 → 人工审批 → 写回。
+- **企业运维**：`ALERT-9002` MySQL 连接池打满 → 查服务/告警 → 查运维手册 → 只读诊断 → 审批后重启/回滚。
+
+@@ code
+import pandas as pd
+
+from agent_learning import data
+from agent_learning.nb import table
+
+orders = data.orders()
+table(
+    [
+        {
+            "order_id": o["order_id"],
+            "status": o["status"],
+            "exception": o["exception_type"],
+            "amount": o["amount"],
+            "priority": o["priority"],
+        }
+        for o in orders
+    ]
+)
+
+@@ md
+## 4. 工具与知识库
+
+16 个业务工具覆盖「读 → 写 → 高危」三档；11 份 SOP / 运维手册构成知识库。
+第 1 章学 Agent 如何用它们，第 2 章学如何让检索更准，第 4 章学如何管住它们。
+
+@@ code
+from agent_learning.nb import show_tools
+from agent_learning.tools import ALL_TOOLS, search_knowledge
+import json
+
+show_tools(ALL_TOOLS)
+
+@@ code
+result = search_knowledge.invoke({"query": "退款超过 50000 元需要谁审批", "top_k": 3})
+for item in result["results"]:
+    print(f"· {item['doc_id']} v{item['version']}  {item['title']}")
+    print(f"  {item['snippet'][:120]}...")
+
+@@ md
+## 5. 怎么学：每个 Notebook 的四步法
+
+1. **先跑一遍**：`Kernel → Restart & Run All`，看输出。
+2. **改一行**：把参数从 3 改成 5，看结果怎么变。
+3. **读注释**：每个关键 API 旁边都写了「为什么这么用」。
+4. **做练习**：Notebook 末尾的练习不留答案，逼你自己写。
+
+配套命令：
+
+```bash
+uv sync                                  # 安装依赖
+uv run jupyter lab notebooks/            # 启动 Jupyter
+uv run python scripts/notebooks.py check # 校验 ipynb 与源码同步
+uv run pytest -q                         # 跑共享代码测试
+```
+
+@@ code
+banner("自检清单", "全部通过说明环境 OK")
+
+checks = {}
+checks["数据可读"] = len(data.orders()) == 6
+checks["知识库可读"] = len(data.load_documents()) == 11
+checks["工具注册"] = len(ALL_TOOLS) == 16
+checks["模型可调用"] = len(get_model().invoke("ping").content) > 0
+checks["检索可用"] = len(search_knowledge.invoke({"query": "订单异常", "top_k": 2})["results"]) == 2
+
+for name, ok in checks.items():
+    print(f"{'✅' if ok else '❌'} {name}")
+
+assert all(checks.values()), "环境自检未通过，请检查 uv sync 是否完成"
+
+@@ md
+## 6. 常见问题
+
+| 现象 | 原因 | 解决 |
+| --- | --- | --- |
+| `ModuleNotFoundError: agent_learning` | 没在项目里同步依赖 | `uv sync` |
+| Kernel 选不到项目环境 | Jupyter 用了全局内核 | 重启 Jupyter，选择 `.venv` 对应内核 |
+| 输出中文乱码（Windows 终端） | 控制台编码 | Notebook 内一般正常；终端可 `chcp 65001` |
+| 想用真实模型却仍走离线 | 未识别到 Key | 检查 `.env` 位置与 `MODEL_PROVIDER` |
+| 想强制离线 | 有 Key 但想省钱 | `AGENT_LEARN_OFFLINE=1` |
+
+@@ md
+## 7. 下一步
+
+- 想理解 Agent 到底怎么转起来 → `01_agent_core/01_01_agent_loop.ipynb`
+- 想直接上手框架 → `01_agent_core/01_04_workflow_graph_state.ipynb`
+- 想搭知识库 → `02_rag/02_01_basic_rag_pipeline.ipynb`
+- 想看完整系统 → `apps/` + `05_integration/05_08_end_to_end_order_exception.ipynb`
+
+@@ md
+## 小结
+
+1. 整套教程默认**离线可跑**：`FakeChatModel` 负责确定性流程，真实模型负责效果验证。
+2. 全部 Notebook 共享一份业务沙盘（订单/库存/工单 + 11 份 SOP/手册），前后章节可以互相引用。
+3. 运行路径统一：`get_model()` 一个入口切换厂商；`settings.offline` 一个开关决定走哪条路。
+4. 交付物是 `notebooks/` 下的 ipynb，源码在 `notebooks_src/`，用 `scripts/notebooks.py` 双向校验。
+
+@@ md
+## 练习
+
+1. 打开 `.env.example`，挑一家你手上有 Key 的厂商，切换到在线模式，运行本 Notebook 最后两个 cell，观察输出差异。
+2. 把 `AGENT_LEARN_OFFLINE=1` 写进 `.env`，验证「有 Key 也能强制离线」。
+3. 用 `data.golden("rag_qa")` 打印一条评测样本，猜一猜它会被哪个章节用到。

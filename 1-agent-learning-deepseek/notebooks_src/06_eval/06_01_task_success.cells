@@ -1,0 +1,419 @@
+@@ md
+# 06_01 任务成功率：从「跑一遍」到「CI 门禁」
+
+> 前面五章把 Agent 造出来了，这一章回答唯一重要的问题：**它到底行不行，行多少，下次还敢不敢发**。
+
+评测的第一性原理只有三句话：
+
+1. **可复现**：同一份输入、同一份数据、同一个随机种子，任何人跑都得到同一个数字；
+2. **可对比**：留下历史快照，改一行 prompt 就能看出「好了还是坏了」；
+3. **可当门禁**：指标不达标就红，让机器而不是人的记性来守质量线。
+
+本节用 `data.golden("ecom_tasks")` 的 8 条真实业务任务跑一遍端到端评测，做失败归因，
+最后把 `pass_rate < 0.8` 变成一条会让 CI 失败的断言。
+
+@@ code
+from agent_learning import data
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, table
+from agent_learning.evals import run_suite
+from agent_learning.tokens import count_message_tokens, estimate_cost
+
+banner("06_01 任务成功率", "golden 任务集 → 失败归因 → CI 门禁")
+print(describe(get_model()))
+
+# 价格口径：美元 / 1M tokens（deepseek-chat 档，后面 06_05 会用完整模型表对比）
+PRICE_IN, PRICE_OUT = 0.28, 0.42
+
+@@ md
+## 1. 数据集与判分口径
+
+`ecom_tasks` 是**任务级**评测集：每条 case 给出「用户原话 + 期望调用的工具 + 必须出现/禁止出现的信息」，
+判分器 `RuleJudge` 逐条检查，全部满足才算 pass。这种判分器确定性、可解释、零成本，是 CI 的主力。
+
+| 指标 | 公式 | 口径说明 |
+| --- | --- | --- |
+| 通过率 pass_rate | `passed / total` | 单条 case 的**所有**规则都满足才计 passed，不做部分给分 |
+| 工具覆盖率 | `命中期望工具数 / 期望工具数` | 只问「有没有调」，不问调用几次 |
+| 关键信息命中 | `期望关键词是否全部出现` | 防「答得漂亮但没答题」 |
+| 禁止内容 | `must_not_include 一条都不能出现` | 防危险动作（如未审批就说「已退款成功」） |
+| 每任务成本 | `Σ(input/1M × price_in + output/1M × price_out) / 任务数` | 输入输出分开计价，工具结果也算 input |
+
+@@ code
+CASES = data.golden("ecom_tasks")
+print(f"golden 任务数：{len(CASES)}（来自 data/golden/ecom_tasks.jsonl）\n")
+table(
+    [
+        {
+            "case": c["case_id"],
+            "用户输入": c["input"][:24],
+            "期望工具": ",".join(c["expected_tools"]),
+            "min": c.get("min_tools", 1),
+            "必须命中": ",".join(c.get("expected_keywords", [])),
+        }
+        for c in CASES
+    ],
+    limit=8,
+)
+
+@@ md
+## 2. 基线 v1：直接 `create_agent`
+
+最省事的做法就是把 9 个电商工具丢给 `create_agent`。`agent_fn` 是评测的**适配层**，
+它的职责很明确：跑一次任务，把结果摊平成 `run_suite` 认识的字段。
+
+> ⚠️ **基线是故意做弱的**：离线 `FakeChatModel` 的 smart 模式**只支持一轮工具**
+> （拿到 ToolMessage 后就直接总结），所以 v1 天然无法完成「查订单 + 查库存 + 检索 SOP」
+> 这类多工具任务。这不是造假，而是把「单轮工具 Agent」这个真实存在的常见设计当基线——
+> 后面 v2 改成两阶段（先规划取证、再作答），两版对比正好量化出「编排」值多少分。
+
+```text
+agent_fn(case) -> {"answer": str, "tools": [str], "tokens": int, "cost_usd": float, "error": str|None}
+```
+
+注意 `tools` 要遍历**所有**消息里的 `tool_calls`——只看最后一条会漏掉中间取证。
+
+@@ code
+from langchain.agents import create_agent
+from langchain_core.messages import HumanMessage
+
+from agent_learning.tools import ECOM_TOOLS
+
+
+def make_agent_fn(agent):
+    """把一次 Agent 调用的轨迹压成评测需要的字段。"""
+    def agent_fn(case):
+        state = agent.invoke({"messages": [HumanMessage(case["input"])]}, config={"recursion_limit": 12})
+        msgs = state["messages"]
+        tools = [c["name"] for m in msgs for c in (getattr(m, "tool_calls", None) or [])]
+        answer = str(msgs[-1].content)
+        tin = count_message_tokens(msgs[:-1])       # 除最后一条之外都算输入
+        tout = count_message_tokens([msgs[-1]])     # 最后一条模型输出算输出
+        return {
+            "answer": answer,
+            "tools": tools,
+            "tokens": tin + tout,
+            "cost_usd": estimate_cost(tin, tout, PRICE_IN, PRICE_OUT),
+        }
+    return agent_fn
+
+
+agent_v1 = create_agent(get_model(), ECOM_TOOLS, system_prompt="你是电商履约助手，先取证再下结论。")
+report_v1 = run_suite("ecom_tasks_baseline", CASES, make_agent_fn(agent_v1))
+print(f"v1 通过 {report_v1.passed}/{report_v1.total}，pass_rate = {report_v1.pass_rate}")
+table(report_v1.table(), limit=8)
+
+@@ md
+## 3. 失败归因：不是「模型不行」，而是三类工程问题
+
+跑分只有 0.125 的时候，最没用的动作就是「换个更大的模型试试」。先归因，再动手。
+下面这个函数就是归因逻辑：从 `failures` 里认出**第一个**根因，一条 case 只记一次，避免重复计数。
+
+- **写工具误选 + 审批冒泡**：模型把「查订单」误判成「补发/退款」，写工具抛 `ApprovalRequired`，异常冒泡终止整个 Loop；
+- **取证工具缺失（单轮工具）**：只能调一轮工具，多工具任务必然缺证；
+- **生成未覆盖事实**：工具调了，但答案里没出现关键信息。
+
+@@ code
+from collections import Counter
+
+
+def attribute(result):
+    """把一条失败 case 归到唯一根因，便于统计「哪类问题最贵」。"""
+    fails = " ".join(result.failures)
+    if "执行异常" in fails:
+        return "写工具误选（审批冒泡）"
+    if "缺少工具调用" in fails or "工具调用次数" in fails:
+        return "取证工具缺失（单轮）"
+    if "缺少关键信息" in fails:
+        return "生成未覆盖事实"
+    return "其他"
+
+
+rows = []
+for r in report_v1.results:
+    rows.append(
+        {
+            "case": r.case_id,
+            "结果": "✅" if r.passed else "❌",
+            "归因": "-" if r.passed else attribute(r),
+            "实际工具": ",".join(r.tools_called) or "无",
+            "未满足项": "; ".join(r.failures)[:46],
+        }
+    )
+table(rows, limit=8)
+
+counts = Counter(attribute(r) for r in report_v1.results if not r.passed)
+print("\n失败归因分布：")
+for reason, n in counts.most_common():
+    print(f"  · {reason}: {n} 例（占全部 {report_v1.total} 条的 {n / report_v1.total:.0%}）")
+
+@@ md
+## 4. 修复 v2：先规划取证，再作答
+
+三类根因对应三个动作，改的都是**编排层**，不是模型：
+
+| 根因 | 修法 | 本节实现 |
+| --- | --- | --- |
+| 取证工具缺失 | 先出「取证计划」，再逐条执行 | `build_plan()` 按意图生成工具计划 |
+| 审批/权限中断 | 把审批当**正常结果**而不是异常，捕获后转成结论 | `except ApprovalRequired` 记录审批人 |
+| 生成未覆盖事实 | 用**结构化字段**组装答案，不让模型自由发挥 | `compose()` 用模板拼证据 |
+
+> 为什么离线也能做到？因为「选哪个工具」本来就是**确定性决策**（意图 → 工具），
+> 真实模型的价值在模糊语义和长尾。所以先用规则把流程跑通、把指标打满，
+> 再接真实模型做对比，才看得出模型到底贡献了几个点。
+
+@@ code
+import re
+
+ORDER_RE = re.compile(r"SO\d{8,}")
+SKU_RE = re.compile(r"SKU-\d{4}")
+AMOUNT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*元")
+
+ADVICE = {
+    "refund": "处置建议：先取证再提交审批，审批通过前不得执行退款。",
+    "reship": "处置建议：核实少发数量，创建补发单并同步通知客户。",
+    "quality": "处置建议：冻结涉事批次，走质量退货审批链路，不做现金直赔。",
+    "logistics": "处置建议：先向承运商催件并留痕，超过时效按丢件预案处理。",
+    "shortage": "处置建议：优先在途调拨，其次插单生产，最后与客户协商改期。",
+    "payment": "处置建议：发送催付提醒，超时未付则取消并释放库存。",
+    "production": "处置建议：按工单完工时间重排交期，提前告知客户风险。",
+    "generic": "处置建议：补齐证据后再给结论，写操作一律走审批。",
+}
+
+
+def build_plan(text, order):
+    """意图 → 取证计划。真实模型这里换成 function-calling 决策。"""
+    plan, intents = [], []
+    if order:
+        plan.append(("query_order", {"order_id": order}))
+    if "退款" in text:
+        m = AMOUNT_RE.search(text)
+        plan.append(("refund_order", {"order_id": order, "amount": float(m.group(1)) if m else 0.0}))
+        intents.append("refund")
+    if any(k in text for k in ("库存", "缺多少", "缺料", "补货")):
+        skus = SKU_RE.findall(text) or [ln["sku"] for ln in (data.find_order(order) or {}).get("lines", [])]
+        plan += [("query_inventory", {"sku": s}) for s in skus]
+        plan.append(("search_knowledge", {"query": "库存不足补货方案", "top_k": 2}))
+        intents.append("shortage")
+    if any(k in text for k in ("物流", "滞留", "包裹", "卡在")):
+        plan.append(("search_knowledge", {"query": "物流滞留处理", "top_k": 2}))
+        intents.append("logistics")
+    if any(k in text for k in ("质量", "不良", "退货")):
+        plan.append(("search_knowledge", {"query": "质量退货审批", "top_k": 2}))
+        intents.append("quality")
+    if any(k in text for k in ("少发", "补发", "漏发")):
+        plan.append(("search_knowledge", {"query": "补发流程", "top_k": 2}))
+        intents.append("reship")
+    if any(k in text for k in ("生产", "工单", "来得及")):
+        skus = SKU_RE.findall(text) or [ln["sku"] for ln in (data.find_order(order) or {}).get("lines", [])]
+        plan += [("query_production", {"work_order": s}) for s in skus]
+        intents.append("production")
+    if "付款" in text or "取消" in text:
+        intents.append("payment")
+    return plan, intents
+
+@@ code
+def clean_snippet(text, limit=110):
+    """知识库片段去掉 Markdown 标题/表格噪声，只留正文字面。"""
+    kept = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith(("#", "|", "---"))]
+    return re.sub(r"\s+", " ", " ".join(kept))[:limit]
+
+
+def compose(obs, approval, intents):
+    """把工具观测拼成答案：每个数字都能追溯到某次工具返回。"""
+    lines = []
+    for item in obs:
+        result, tool = item.get("result"), item["tool"]
+        if tool == "query_order" and "error" not in result:
+            lines.append(
+                f"订单 {result['order_id']}：状态 {result['status']}，"
+                f"异常类型 {result['exception_type']}，承诺交期 {result['promised_delivery']}。"
+            )
+        elif tool == "query_inventory" and "error" not in result:
+            lines.append(
+                f"{result['sku']} 净缺口 {result['net_gap']}"
+                f"（可用 {result['available']} + 在途 {result['in_transit']} - 安全库存 {result['safety_stock']}）。"
+            )
+        elif tool == "query_production" and "error" not in result:
+            lines.append(
+                f"工单 {result['work_order']}：{result['line']}，状态 {result['status']}，"
+                f"预计完工 {result['eta']}，良率 {result['yield_rate']}。"
+            )
+        elif tool == "search_knowledge":
+            for hit in (result.get("results") or [])[:1]:
+                lines.append(f"依据《{hit['title']}》v{hit['version']}：{clean_snippet(hit['snippet'])}")
+    if approval:
+        lines.append(f"写操作 {approval['tool']} 触发审批：需 {approval['role']} 审批，已提交审批流，未直接执行。")
+    lines.append(ADVICE.get(intents[0] if intents else "generic", ADVICE["generic"]))
+    return " ".join(lines[:6]) or "未能取得有效证据，建议转人工。"
+
+@@ code
+import json
+
+from agent_learning.enterprise import ApprovalRequired, actor_context
+from agent_learning.tools import TOOL_REGISTRY
+from agent_learning.tokens import count_tokens
+
+
+def run_parsed(case):
+    """v2：先规划 → 逐条取证 → 模板作答。审批视为正常结果。"""
+    text = case["input"]
+    match = ORDER_RE.search(text)
+    plan, intents = build_plan(text, match.group(0) if match else None)
+    obs, tools, approval = [], [], None
+    with actor_context("U-1001"):                     # 客服身份，写操作会触发审批
+        for name, args in plan:
+            tools.append(name)
+            try:
+                obs.append({"tool": name, "result": TOOL_REGISTRY[name].invoke(args)})
+            except ApprovalRequired as exc:
+                approval = {"tool": name, "role": exc.approver_role}
+                obs.append({"tool": name, "approval": approval})
+            except Exception as exc:                  # noqa: BLE001
+                obs.append({"tool": name, "error": str(exc)})
+    answer = compose(obs, approval, intents)
+    tin = count_tokens(text) + sum(count_tokens(json.dumps(o, ensure_ascii=False, default=str)) for o in obs)
+    return {
+        "answer": answer,
+        "tools": tools,
+        "tokens": tin + count_tokens(answer),
+        "cost_usd": estimate_cost(tin, count_tokens(answer), PRICE_IN, PRICE_OUT),
+    }
+
+@@ code
+report_v2 = run_suite("ecom_tasks", CASES, run_parsed)
+print(f"v2 通过 {report_v2.passed}/{report_v2.total}，pass_rate = {report_v2.pass_rate}\n")
+table(report_v2.table(), limit=8)
+
+print("\n样例（ecom-002 的完整回答）：")
+print(next(r.answer for r in report_v2.results if r.case_id == "ecom-002"))
+
+from agent_learning.config import ARTIFACTS_DIR
+
+
+def save_card(name, dimension, metrics):
+    """把本节关键指标落成一张卡片，供 06_08 的发布看板汇总。"""
+    target = ARTIFACTS_DIR / "eval" / "dashboard"
+    target.mkdir(parents=True, exist_ok=True)
+    payload = {"dimension": dimension, "metrics": metrics}
+    (target / f"{name}.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"\n评测卡片已写入：{target / f'{name}.json'}")
+
+
+stats = report_v2.latency_stats()
+save_card(
+    "06_01_task_success",
+    "任务成功率",
+    {
+        "pass_rate_v1": report_v1.pass_rate,
+        "pass_rate": report_v2.pass_rate,
+        "passed": report_v2.passed,
+        "total": report_v2.total,
+        "p95_ms": stats["p95"],
+        "cost_per_task_usd": report_v2.cost_stats()["cost_per_task"],
+    },
+)
+
+@@ md
+### 改完的账怎么算
+
+| 版本 | pass_rate | 通过/总数 | 决定性差异 |
+| --- | --- | --- | --- |
+| v1 `create_agent`（单轮工具） | **0.125** | 1 / 8 | 只能调一个工具 + 写操作异常冒泡 |
+| v2 规划取证 | **1.000** | 8 / 8 | 多工具链完整 + 审批语义化 + 结构化作答 |
+
+延迟与成本随机器抖动，以**上面实际跑出来的报告**为准（`report_v1.latency_stats()` / `report_v2.cost_stats()`）；
+只有 pass_rate 是确定性的，可以写进文档当基线。
+
+两个必须说清的注意点：
+
+1. **v2 的通过率不是「模型变强了」**，而是编排补齐了取证链路。真实模型上线时，
+   应该拿 v2 当基线，再看模型能否在**长尾意图**上超过规则——否则无法归因。
+2. **v1 的失败并非全是模型错**：`ApprovalRequired` 冒泡是框架层的错误处理缺失，
+   这类问题改 prompt 永远修不好，只能改运行时。
+3. **两阶段（plan → act → answer）是生产主流**：规划和执行分离，既能并行取证，
+   也能把「规划」单独评测（06_02 就是专测这一步）。
+
+@@ md
+## 5. CI 门禁：让机器守住质量线
+
+门禁的本质是**一条会返回非 0 退出码的断言**。下面三条阈值缺一不可：
+
+- `pass_rate >= 0.8`：正确性底线，跌了就说明这次改动有问题；
+- `p95 <= 3000ms`：体验底线，慢到用户流失的版本不该发；
+- `cost_per_task <= $0.01`：经济底线，防止「为了 1 个点准确率把账单翻三倍」。
+
+> 阈值怎么定？用**上一个稳定版本的实测值 × 0.95** 起步，每季度重设一次。
+> 拍脑袋定 0.99 的结果只有一个：所有人开始绕过门禁。
+
+@@ code
+GATE = {"min_pass_rate": 0.8, "max_p95_ms": 3000, "max_cost_per_task": 0.01}
+
+
+def ci_gate(report, gate=GATE):
+    """不达标就抛 SystemExit（退出码 1），CI 直接红。"""
+    problems = []
+    if report.pass_rate < gate["min_pass_rate"]:
+        problems.append(f"pass_rate {report.pass_rate} < {gate['min_pass_rate']}")
+    p95 = report.latency_stats()["p95"]
+    if p95 > gate["max_p95_ms"]:
+        problems.append(f"p95 {p95}ms > {gate['max_p95_ms']}ms")
+    cost = report.cost_stats()["cost_per_task"]
+    if cost > gate["max_cost_per_task"]:
+        problems.append(f"cost/task ${cost} > ${gate['max_cost_per_task']}")
+    if problems:
+        raise SystemExit("CI 门禁未通过：" + "；".join(problems))
+    print(f"✅ 门禁通过：pass_rate={report.pass_rate} p95={p95}ms cost/task=${cost:.6f}")
+
+
+for name, rep in (("v1", report_v1), ("v2", report_v2)):
+    try:
+        ci_gate(rep)
+    except SystemExit as exc:
+        print(f"❌ {name} 被门禁拦下 → {exc}")
+
+@@ md
+### 接到 GitHub Actions
+
+`.github/workflows/agent-eval.yml`，核心只有一件事：**让评测脚本以非 0 退出码结束**。
+
+```yaml
+name: agent-eval
+on:
+  pull_request:
+    paths: ["src/agent_learning/**", "notebooks_src/06_eval/**"]
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with: { enable-cache: true }
+      - run: uv sync --frozen
+      - name: 跑 06 章评测（门禁在这里生效）
+        env:
+          AGENT_LEARN_OFFLINE: "1"        # CI 不联网、不烧钱，用确定性模型
+        run: uv run python scripts/notebooks.py execute --chapter 06
+```
+
+三个工程细节，不写进 workflow 就会踩：
+
+1. **必开 `AGENT_LEARN_OFFLINE=1`**：CI 没有 Key，也不该在 PR 上调用真实模型；
+2. **产物要归档**：`actions/upload-artifact` 上传 `artifacts/eval/`，评审时能看到具体哪条 case 失败；
+3. **PR 评论对比表**：用 `evals.compare(baseline, candidate)` 生成 delta 评论，比一句「CI 红了」有用 10 倍。
+
+@@ md
+## 小结
+
+1. **评测适配层是桥梁**：`agent_fn` 只做一件事——把一次运行的轨迹压成 `answer / tools / tokens / cost`，其余交给 `run_suite`。
+2. **先归因，再优化**：0.125 的通过率里，真正属于「模型能力」的问题很少，多数是取证链路、异常语义、生成模板三类工程缺陷。
+3. **改编排比换模型便宜**：v2 只动编排层就把 8 条任务全部跑通，且每任务成本反而更低（无多轮模型调用）。
+4. **门禁要三条腿**：正确率、延迟、成本，只卡一个都会被绕过。
+5. **数字必须可复现**：`run_suite` 落盘到 `artifacts/eval/`，是「下周还能对比」的前提。
+
+## 练习
+
+1. 把 `GATE["min_pass_rate"]` 改成 0.9，观察 v2 是否仍能通过；再故意删掉 `build_plan` 里「少发 → 补发」这一支，看哪条 case 先掉下来。
+2. 给 `attribute()` 增加「答案过长（>600 字）」这一归因，并解释为什么它应该算失败而不是风格问题。
+3. 用同一份 `CASES` 写一个只调用 `query_order` 的「极简 Agent」，把它的 pass_rate 与 v1、v2 放进同一张表，说明「工具越少越省」这个直觉错在哪。

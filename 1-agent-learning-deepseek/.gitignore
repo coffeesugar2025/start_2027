@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.uv-cache/
+.pytest_cache/
+.ruff_cache/
+
+# 运行产物
+artifacts/
+.jupyter/
+.cache/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Notebook 执行检查点
+.ipynb_checkpoints/
+
+# 密钥
+.env
+.secrets.json
+
+# 前端
+apps/frontend/node_modules/
+apps/frontend/dist/
+apps/frontend/.vite/
+
+# 系统
+.DS_Store
+Thumbs.db

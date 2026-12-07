@@ -1,0 +1,299 @@
+@@ md
+# 06_06 性能与延迟：p95 才是用户体感
+
+> 平均延迟 600ms 听起来很美，但如果 5% 的用户等了 4 秒，他们记住的是那 4 秒。
+> Agent 的延迟还是**多段叠加**的：模型调用 + 工具调用 + 重试 + 排队，长尾几乎是必然。
+
+本节做三件事：
+
+1. **看分布**：200 次调用的 p50 / p95 / p99，直方图 + 累积分布；
+2. **看并发**：串行 vs 并发的吞吐与 p95，以及「下游容量」如何决定并发天花板；
+3. **算容量**：要用多少并发才能扛住目标 QPS。
+
+| 指标 | 定义 | 用途 |
+| --- | --- | --- |
+| p50 | 中位数，一半请求比它快 | 典型体验 |
+| p95 / p99 | 95%/99% 分位 | **SLO 用这个**，长尾信号 |
+| 吞吐 throughput | 完成请求数 / 总耗时（req/s） | 容量规划 |
+| 放大比 | `p99 / p50` | 长尾有多失控，>5 就要查原因 |
+
+@@ code
+import random
+import statistics
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from agent_learning.evals import percentiles
+from agent_learning.nb import banner, table
+
+banner("06_06 性能与延迟", "分布 → 并发 → 容量")
+rng = random.Random(42)
+
+@@ md
+## 1. 造一份「像真的」延迟分布
+
+真实 Agent 延迟不是正态分布，而是**三段混合**：
+
+- 70% 正常请求：模型快速返回，均值 350ms；
+- 20% 稍慢请求：工具链更长或模型思考更久，均值 700ms；
+- 8% 慢请求：检索重排或重试，均值 1500ms；
+- 2% 长尾：超时重试、冷启动、排队，均值 4000ms。
+
+用固定种子生成 200 条，保证每次运行数字完全一致。
+
+@@ code
+def synth_latency(n, rng):
+    out = []
+    for _ in range(n):
+        r = rng.random()
+        if r < 0.70:
+            out.append(max(80.0, rng.gauss(350, 60)))
+        elif r < 0.90:
+            out.append(max(200.0, rng.gauss(700, 120)))
+        elif r < 0.98:
+            out.append(max(500.0, rng.gauss(1500, 300)))
+        else:
+            out.append(max(1500.0, rng.gauss(4000, 600)))
+    return [round(v, 1) for v in out]
+
+
+LATENCIES = synth_latency(200, rng)
+stats = percentiles(LATENCIES)
+table(
+    [{"指标": "均值(avg)", "值(ms)": stats["avg"], "说明": "被长尾拉高，最不该拿来做 SLO"},
+     {"指标": "p50", "值(ms)": stats["p50"], "说明": "典型用户体验"},
+     {"指标": "p95", "值(ms)": stats["p95"], "说明": "SLO 常用档位"},
+     {"指标": "p99", "值(ms)": stats["p99"], "说明": "长尾，决定投诉量"},
+     {"指标": "max", "值(ms)": stats["max"], "说明": "极端值，通常是超时重试"}],
+    limit=5,
+)
+print(f"p99/p50 放大比 = {stats['p99'] / stats['p50']:.1f}x；p95 是均值的 {stats['p95'] / stats['avg']:.1f} 倍")
+print(f"超过 1000ms 的请求：{sum(1 for v in LATENCIES if v > 1000) / len(LATENCIES):.1%}（这部分人几乎一定会抱怨）")
+
+@@ md
+## 2. 直方图 + 累积分布
+
+直方图看**形状**（是不是双峰、长尾有多长），累积分布（CDF）看**达标率**：
+
+> 「SLO 是 p95 ≤ 1500ms」等价于「CDF 曲线在 1500ms 处必须 ≥ 0.95」。
+> 这张图可以直接贴到发布评审上。
+
+@@ code
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from IPython.display import Image, display
+
+from agent_learning.config import ARTIFACTS_DIR
+
+CHART_DIR = ARTIFACTS_DIR / "eval" / "charts"
+CHART_DIR.mkdir(parents=True, exist_ok=True)
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.2, 3.4))
+ax1.hist(LATENCIES, bins=30, color="#4C78A8", edgecolor="white")
+ax1.axvline(stats["p50"], color="green", ls="--", label=f"p50={stats['p50']:.0f}")
+ax1.axvline(stats["p95"], color="orange", ls="--", label=f"p95={stats['p95']:.0f}")
+ax1.axvline(stats["p99"], color="red", ls="--", label=f"p99={stats['p99']:.0f}")
+ax1.set_xlabel("latency (ms)")
+ax1.set_ylabel("count")
+ax1.set_title("Latency histogram (n=200)")
+ax1.legend(fontsize=7)
+
+ordered = sorted(LATENCIES)
+cdf = [(i + 1) / len(ordered) for i in range(len(ordered))]
+ax2.plot(ordered, cdf, color="#F58518")
+ax2.axhline(0.95, color="gray", ls=":", label="SLO 95%")
+ax2.axvline(1500, color="gray", ls=":", label="1500ms")
+ax2.set_xlabel("latency (ms)")
+ax2.set_ylabel("cumulative ratio")
+ax2.set_title("CDF: how many requests meet SLO")
+ax2.set_ylim(0.0, 1.02)
+ax2.grid(alpha=0.3)
+ax2.legend(fontsize=7, loc="lower right")
+fig.tight_layout()
+chart = CHART_DIR / "06_06_latency_dist.png"
+fig.savefig(chart, dpi=110)
+plt.close(fig)
+display(Image(filename=str(chart)))
+
+hit = sum(1 for v in LATENCIES if v <= 1500) / len(LATENCIES)
+print(f"1500ms 以内完成的比例：{hit:.1%} → {'满足' if hit >= 0.95 else '不满足'} p95≤1500ms 的 SLO")
+
+@@ md
+## 3. 串行 vs 并发：吞吐和 p95 是两件事
+
+Agent 的每次阻塞都在等 I/O（模型 API、数据库、HTTP），属于典型 I/O 密集。
+**串行**是一个一个等，**并发**是同时等。
+
+但这里有个关键现实：**你的下游有并发上限**。模型 API 的 RPM/TPM、数据库连接池、
+第三方接口的限流，都会把「有效并发」卡在一个数字上。所以实验里显式建一个
+`DOWNSTREAM_CAP = 4` 的信号量，模拟「下游最多同时处理 4 个请求」。
+
+实验约定（诚实说明）：
+
+- 30 条请求**同时到达**（压测式），所以每条请求的端到端时间 = 排队 + 处理；
+- 时间轴按 `SCALE=0.05` 压缩（1:20），只影响耗时，不影响排队结构，相对关系仍成立。
+
+@@ code
+SCALE = 0.05            # 时间轴压缩 20 倍
+DOWNSTREAM_CAP = 4      # 下游（模型 API / 连接池）并发上限
+downstream = threading.Semaphore(DOWNSTREAM_CAP)
+
+
+def measure(latencies, workers):
+    """线程池模拟并发；每条请求记录「到达 → 完成」的端到端时间（含排队）。"""
+    t_start = time.perf_counter()
+
+    def task(ms):
+        with downstream:                       # 排队等下游名额
+            time.sleep(max(ms * SCALE / 1000, 0.001))
+        return (time.perf_counter() - t_start) / SCALE * 1000
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        e2e = list(pool.map(task, latencies))
+    elapsed = (time.perf_counter() - t_start) / SCALE
+    return {
+        "workers": workers,
+        "throughput": round(len(latencies) / elapsed, 2),
+        "p50_e2e": round(percentiles(e2e)["p50"], 1),
+        "p95_e2e": percentiles(e2e)["p95"],
+        "batch_s": round(elapsed, 2),
+    }
+
+@@ code
+SAMPLE = random.Random(7).sample(LATENCIES, 30)   # 固定种子抽样，代表整体分布
+serial = measure(SAMPLE, workers=1)
+concurrent = measure(SAMPLE, workers=8)
+table(
+    [
+        {"模式": "串行（worker=1）", "吞吐(req/s)": serial["throughput"], "整批耗时(s)": serial["batch_s"],
+         "p50(ms)": serial["p50_e2e"], "p95端到端(ms)": serial["p95_e2e"]},
+        {"模式": "并发（worker=8）", "吞吐(req/s)": concurrent["throughput"], "整批耗时(s)": concurrent["batch_s"],
+         "p50(ms)": concurrent["p50_e2e"], "p95端到端(ms)": concurrent["p95_e2e"]},
+    ],
+    limit=2,
+)
+print(f"\n吞吐提升 {concurrent['throughput'] / serial['throughput']:.1f}x，"
+      f"p95 从 {serial['p95_e2e']:.0f}ms 降到 {concurrent['p95_e2e']:.0f}ms")
+print("→ 串行时排队是主要延迟来源；并发把它消掉了。但并发不是无限的，下一节看天花板。")
+
+@@ md
+## 4. 并发度曲线：吞吐有天花板，p95 会反弹
+
+并发不是越大越好。当并发数接近下游容量时，吞吐会**饱和**；再往上加，只是让请求在队列里排更久，
+**p95 反而上升**。工程上要找到「吞吐已到平台、p95 还没破 SLO」的那个点。
+
+@@ code
+SWEEP = [1, 2, 4, 8, 16]
+curve = [measure(SAMPLE, workers=w) for w in SWEEP]
+table(
+    [{"并发度": c["workers"], "吞吐(req/s)": c["throughput"], "整批耗时(s)": c["batch_s"],
+      "p50(ms)": c["p50_e2e"], "p95(ms)": c["p95_e2e"]} for c in curve],
+    limit=5,
+)
+
+theoretical = DOWNSTREAM_CAP / (statistics.fmean(SAMPLE) / 1000)
+print(f"\n下游容量 {DOWNSTREAM_CAP} / 本批平均处理 {statistics.fmean(SAMPLE) / 1000:.3f}s = 吞吐天花板 ≈ {theoretical:.1f} req/s")
+print("→ 并发 4 之后吞吐就贴着天花板走；再往上加并发，p95 基本持平——瓶颈已在下游，加线程没有收益。")
+
+@@ md
+### 怎么读这条曲线
+
+- **吞吐曲线**先陡后平：并发 1→4 翻了数倍，之后贴着下游天花板走——瓶颈已经不是线程数了；
+- **p95 曲线**在并发 4 之后**持平**（不再变好）：30 条请求同时到达、下游只有 4 个名额，
+  最后一批请求注定要等 `30/4 × 平均处理时间`（本实验 ≈ 5.6s），加线程改变不了这个算术；
+- **最优并发 ≈ 下游容量**（本实验 4）。再大的并发不是"更快"，只是"更多线程一起等"。
+
+这条结论对 Agent 系统尤其重要：**p95 的瓶颈通常不在你的代码，而在模型 API 的配额**。
+要降 p95，只有三条路：提高下游容量（申请配额/换更快的模型）、降低服务时间（缓存、少调一轮工具）、
+降低批大小（限流，把 30 个并发拆成多批）。
+
+落成两条告警：`排队时长 p95 > 50ms`（该扩下游了）、`在飞请求 / 下游容量 > 0.8`（该限流了）。
+
+@@ code
+fig, ax1 = plt.subplots(figsize=(5.8, 3.4))
+xs = [c["workers"] for c in curve]
+ax1.plot(xs, [c["throughput"] for c in curve], "o-", color="#4C78A8", label="throughput (req/s)")
+ax1.set_xscale("log", base=2)
+ax1.set_xticks(xs)
+ax1.set_xticklabels(xs)
+ax1.set_xlabel("concurrency")
+ax1.set_ylabel("throughput (req/s)", color="#4C78A8")
+ax2 = ax1.twinx()
+ax2.plot(xs, [c["p95_e2e"] for c in curve], "s--", color="#E45756", label="p95 (ms)")
+ax2.set_ylabel("p95 end-to-end (ms)", color="#E45756")
+ax1.axvline(DOWNSTREAM_CAP, color="gray", ls=":", lw=1)
+ax1.set_title(f"Concurrency vs throughput / p95 (downstream cap={DOWNSTREAM_CAP})")
+handles = ax1.get_lines() + ax2.get_lines()
+ax1.legend(handles, [h.get_label() for h in handles], fontsize=7, loc="upper left")
+ax1.grid(alpha=0.3)
+fig.tight_layout()
+chart2 = CHART_DIR / "06_06_concurrency.png"
+fig.savefig(chart2, dpi=110)
+plt.close(fig)
+display(Image(filename=str(chart2)))
+
+@@ md
+## 5. 容量估算：用利特尔法则（Little's Law）反推
+
+```text
+并发数 L ≈ 到达率 λ × 停留时间 W        # 且在飞请求不能超过下游容量
+```
+
+要扛 **5 QPS**、端点延迟按 **均值 ≈ 599ms** 算：`L = 5 × 0.599 = 3.0`——
+但下游容量只有 4，实际吞吐天花板是 `4 / 0.599 ≈ 6.7 req/s`。5 QPS 能扛，但余量只剩 ~34%，
+大促一来就会排队。结论：**要么扩下游配额，要么加缓存/批处理把 W 降下来**。
+
+| 目标 QPS | 平均停留(ms) | 理论并发 L=λW | 下游容量 | 判断 |
+| --- | --- | --- | --- | --- |
+| 2 | 599 | 1.2 | 4 | 充裕 |
+| 5 | 599 | 3.0 | 4 | 偏紧（余量 ~34%） |
+| 8 | 599 | 4.8 | 4 | 不可能，必须扩容量或降 W |
+
+@@ code
+import json
+
+QPS = 5.0
+W_S = statistics.fmean(LATENCIES) / 1000
+L = QPS * W_S
+ceiling = DOWNSTREAM_CAP / W_S
+print(f"目标 {QPS} QPS × 停留 {W_S:.3f}s → 理论并发 L={L:.1f}；下游容量 {DOWNSTREAM_CAP} "
+      f"→ 吞吐天花板 {ceiling:.1f} req/s")
+print(f"余量：{(ceiling - QPS) / QPS:.0%} → {'健康' if ceiling > QPS * 1.5 else '偏紧，需扩容或降 W'}")
+
+card = {
+    "dimension": "性能",
+    "metrics": {
+        "p50_ms": stats["p50"],
+        "p95_ms": stats["p95"],
+        "p99_ms": stats["p99"],
+        "avg_ms": stats["avg"],
+        "p99_p50_ratio": round(stats["p99"] / stats["p50"], 2),
+        "slo_hit_1500ms": round(hit, 3),
+        "throughput_serial": serial["throughput"],
+        "throughput_concurrent8": concurrent["throughput"],
+        "throughput_ceiling": round(ceiling, 2),
+        "downstream_cap": DOWNSTREAM_CAP,
+    },
+}
+target = ARTIFACTS_DIR / "eval" / "dashboard"
+target.mkdir(parents=True, exist_ok=True)
+(target / "06_06_performance.json").write_text(json.dumps(card, ensure_ascii=False, indent=2), encoding="utf-8")
+print("评测卡片已写入：", target / "06_06_performance.json")
+
+@@ md
+## 小结
+
+1. **用分位数而不是均值**：均值被长尾拉高又掩盖双峰，p50/p95/p99 才能同时看到典型体验和尾部风险。
+2. **放大比是长尾体检指标**：`p99/p50 > 5` 说明系统里有慢路径（重试、冷启动、锁竞争），必须查。
+3. **SLO 要用 CDF 验**：p95 ≤ 1500ms 等价于「CDF 在 1500ms 处 ≥ 95%」，一张图就能判定。
+4. **并发换吞吐，但有天花板**：天花板 = 下游容量 / 平均处理时间；超过它再加并发，只会把 p95 推高。
+5. **容量用利特尔法则估**：`并发 ≈ QPS × 停留时间`，并检查是否超过下游容量；重试率也要算进到达率。
+
+## 练习
+
+1. 把「长尾占比」从 2% 提到 5%，观察 p95/p99 的变化，并解释为什么 p50 几乎不动。
+2. 把 `DOWNSTREAM_CAP` 从 4 改成 8，重跑并发扫描，说明吞吐天花板与最优并发怎么变；再解释为什么「加容量」比「加线程」有效。
+3. 假设重试率 10%、每次重试成功概率 60%，重算 5 QPS 所需的并发与吞吐余量，说明为什么「重试」是容量的隐形杀手。

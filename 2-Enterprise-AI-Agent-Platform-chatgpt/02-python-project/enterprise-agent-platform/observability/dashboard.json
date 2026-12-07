@@ -1,0 +1,12 @@
+{
+  "title": "Enterprise Agent Platform",
+  "uid": "agent-platform-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {"id": 1, "title": "HTTP requests / sec", "type": "timeseries", "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8}, "targets": [{"expr": "sum(rate(http_requests_total[5m]))", "refId": "A"}]},
+    {"id": 2, "title": "Agent span outcomes / sec", "type": "timeseries", "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "targets": [{"expr": "sum by (operation,outcome) (rate(agent_spans_total[5m]))", "refId": "A"}]},
+    {"id": 3, "title": "HTTP request duration", "type": "timeseries", "gridPos": {"x": 0, "y": 8, "w": 24, "h": 8}, "targets": [{"expr": "rate(http_request_duration_seconds_sum[5m]) / clamp_min(rate(http_request_duration_seconds_count[5m]), 1)", "refId": "A"}]}
+  ]
+}

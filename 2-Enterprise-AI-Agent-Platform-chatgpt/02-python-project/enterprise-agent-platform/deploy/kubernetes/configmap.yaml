@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-platform-config
+  namespace: agent-platform
+data:
+  APP_ENV: "prod"
+  AGENT_MODE: "mock"
+  LOG_LEVEL: "INFO"
+  WORKER_POLL_SECONDS: "2"
+  WORKER_LEASE_SECONDS: "180"
+  WORKER_MAX_ATTEMPTS: "3"
+  OTEL_ENABLED: "false"
+  OBSERVABILITY_SERVICE_NAME: "enterprise-agent-platform"
+  SANDBOX_ENABLED: "false"

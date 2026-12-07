@@ -1,0 +1,268 @@
+@@ md
+# 01_10 Runtime：把 Loop 装进可运维的外壳
+
+> 到这里你已经见过所有零件：Loop、工具、图、记忆、上下文、HITL。
+> **Runtime 就是把这些零件装进一个有生命周期、有预算、有权限、有事件、有检查点的外壳。**
+
+`agent_learning.runtime` 是一个 ~150 行的 Runtime 实现，恰好够看清每一层：
+
+| 组件 | 职责 | 对应代码 |
+| --- | --- | --- |
+| 生命周期 | `run / resume`，状态机 `RUNNING → WAITING_APPROVAL → DONE` | `AgentRuntime.run` |
+| 状态 | 消息、步数、token、事件、待审批 | `RuntimeState` |
+| 预算 | `max_steps` / `token_budget` | `_loop` |
+| 权限 | 每次工具调用前判定 `allowed / needs_approval / denied` | `_execute_calls` |
+| 审批 | 挂起 + `approve()` 继续 | `_execute_calls` / `approve` |
+| 可靠性 | 工具超时 + 重试 | `_invoke_tool` |
+| 可观测 | 事件流 + Trace span | `_emit` / `tracer` |
+| 断点 | 每步写 JSON 检查点 | `_checkpoint` |
+
+@@ code
+import json
+
+from langchain_core.tools import StructuredTool
+
+from agent_learning.config import settings
+from agent_learning.enterprise import actor_context, check_tool_permission
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, section, table
+from agent_learning.runtime import AgentRuntime, RuntimeConfig, RuntimeState, list_runs, load_state
+from agent_learning.tools import ECOM_TOOLS, query_order, refund_order
+
+banner("01_10 Runtime", "生命周期 / 事件 / 预算 / 权限 / 审批 / 检查点")
+print(describe(get_model()))
+
+section("RuntimeConfig 默认值")
+table([{"字段": f, "默认值": getattr(RuntimeConfig(), f)} for f in RuntimeConfig.__dataclass_fields__])
+
+@@ md
+## 1. 生命周期：一次 `run` 到底经历了什么
+
+`run()` 做三件事：建 `RuntimeState`、写初始消息、进入 `_loop`。
+`_loop` 每一轮：**检查预算 → 调模型 → 有工具就执行 → 没有就收工**。
+
+状态机只有 5 个状态，但每个都要能回答"为什么停在这里"：
+
+| 状态 | 含义 | 谁设置 |
+| --- | --- | --- |
+| `RUNNING` | 循环中 | 初始化 |
+| `WAITING_APPROVAL` | 等人工审批 | 权限判定返回 `needs_approval` |
+| `DONE` | 模型给出最终答案 | 无 `tool_calls` |
+| `MAX_STEPS` | 达到步数上限 | `_loop` 兜底 |
+| `FAILED` | 预算/异常 | `_loop` |
+
+@@ code
+# 真实工程坑：actor_context() 基于 ContextVar，而 Runtime 执行工具时用了线程池（为了超时控制），
+# ContextVar 不会跨线程传递 → 工具层拿到的身份退化成默认 "agent" → "审批通过了却执行失败"。
+# 正解：在执行层把「审批人身份」绑定进工具包装器 —— 谁审批，就用谁的身份执行。
+def bind_actor(tool, actor: str) -> StructuredTool:
+    """把工具的执行身份固定为审批人：谁审批，谁的身份执行。"""
+    def _run(**kwargs):
+        with actor_context(actor):
+            return tool.invoke(kwargs)
+
+    return StructuredTool.from_function(func=_run, name=tool.name,
+                                        description=tool.description, args_schema=tool.args_schema)
+
+
+runtime_model = get_model(script=[
+    {"content": "先查订单", "tool_calls": [{"name": "query_order", "args": {"order_id": "SO20240512001"}, "id": "c1"}]},
+    {"content": "金额 12800 超过 5000，需要财务审批", "tool_calls": [{"name": "refund_order", "args": {"order_id": "SO20240512001", "amount": 12800}, "id": "c2"}]},
+    "退款已提交，等待财务复核。",
+])
+rt = AgentRuntime(
+    runtime_model,
+    [query_order, bind_actor(refund_order, "U-3001")],
+    actor="U-1001",
+    config=RuntimeConfig(max_steps=6, token_budget=12000, tool_timeout=5.0, tool_retries=2, checkpoint=True),
+    system_prompt="你是电商履约 Agent：先取证，写操作必须审批。",
+)
+crashed = rt.run("给 SO20240512001 退款 12800 元", run_id="RUN-DEMO-01")
+print(json.dumps(crashed.summary(), ensure_ascii=False, indent=2)[:700])
+
+@@ code
+section("事件流：Runtime 的「黑匣子」")
+
+
+def brief(event: dict) -> str:
+    kind = event["type"]
+    if kind == "run_started":
+        return f"task={event['task'][:30]} actor={event['actor']}"
+    if kind == "assistant":
+        return f"tool_calls={event.get('tool_calls') or '无'} content={str(event.get('content', ''))[:36]}"
+    if kind == "permission":
+        return f"{event['tool']} role={event['role']} verdict={event['verdict'][:42]}"
+    if kind == "tool_result":
+        return f"{event['tool']} ok={event['ok']} attempts={event['attempts']}"
+    if kind == "approval_required":
+        return f"{event['tool']} approver={event['approver_role']} args={json.dumps(event['args'], ensure_ascii=False)[:40]}"
+    if kind == "approval_decided":
+        return f"{event['tool']} approved={event['approved']} note={event['note'][:24]}"
+    if kind == "run_finished":
+        return f"answer={str(event.get('answer', ''))[:40]}"
+    return ""
+
+
+table([{"step": e["step"], "type": e["type"], "detail": brief(e)} for e in crashed.events])
+
+@@ md
+## 2. 权限：三态判定 + 角色矩阵
+
+`check_tool_permission(actor, tool, payload)` 返回三态，Runtime 据此决定"放行 / 挂起审批 / 拒绝"：
+
+| 判定 | 条件 | Runtime 动作 |
+| --- | --- | --- |
+| `allowed` | 角色白名单内且无需审批 / 审批人就是自己 | 直接执行 |
+| `needs_approval` | 高危工具 + 审批人是别人 | `WAITING_APPROVAL` |
+| `denied` | 角色被显式 `deny` | 回 `ToolMessage`，模型换方案 |
+
+把矩阵打出来，比读一堆 `if` 快得多——这也是给业务方做权限评审的材料。
+
+@@ code
+ACTORS = {"U-1001": "客服", "U-2001": "运维", "U-2002": "运维主管", "U-3001": "财务"}
+TOOL_NAMES = ["query_order", "refund_order", "restart_service", "write_back_erp", "run_diagnostic"]
+
+
+def verdict_label(actor: str, tool_name: str) -> str:
+    payload = {"amount": 12800} if tool_name == "refund_order" else {}
+    v = check_tool_permission(actor, tool_name, payload)
+    if not v["allowed"]:
+        return "拒绝"
+    return "需审批" if v["needs_approval"] else "允许"
+
+
+table([{"身份": f"{a}（{role}）", **{t: verdict_label(a, t) for t in TOOL_NAMES}} for a, role in ACTORS.items()])
+
+@@ md
+## 3. 审批通过：`approve()` 继续执行
+
+`approve()` 会：写 `approval_decided` 事件 → 清空 `pending` → 执行挂起的工具 → 回到 `_loop` 继续调模型。
+
+注意 `pending` 里保留了 `tool_call_id`，所以回填的 `ToolMessage` 能对上模型原来的调用——**消息协议在这里再次发挥作用**。
+
+@@ code
+with actor_context("U-3001"):            # 财务经理身份执行（配合 bind_actor 双保险）
+    done = rt.approve(crashed, approved=True, note="财务已核对发票与合同")
+
+print("状态：", done.status)
+print("答案：", done.answer)
+print("事件：", [e["type"] for e in done.events][-4:])
+tool_msgs = [m for m in done.messages if type(m).__name__ == "ToolMessage"]
+print("最后一个工具结果：", tool_msgs[-1].content[:160])
+
+@@ code
+section("审批被驳回：模型收到理由后改方案")
+rt2_model = get_model(script=[
+    {"content": "", "tool_calls": [{"name": "refund_order", "args": {"order_id": "SO20240512001", "amount": 12800}, "id": "d1"}]},
+    "已改为：先补质检报告并通知客户，退款改走财务复核流程。",
+])
+rt2 = AgentRuntime(rt2_model, [bind_actor(refund_order, "U-3001")], actor="U-1001",
+                   config=RuntimeConfig(max_steps=4))
+paused = rt2.run("退款 12800")
+print("挂起状态：", paused.status, "| 待审批工具：", paused.pending["tool"])
+rejected = rt2.approve(paused, approved=False, note="缺质检报告，先补材料")
+print("最终状态：", rejected.status)
+print("模型最终答复：", rejected.answer)
+print("拒绝事件：", [e for e in rejected.events if e["type"] in {"approval_decided"}][-1]["note"])
+
+@@ md
+## 4. 预算与检查点：失败要可解释，重启要能续
+
+- **token 预算**：每次调模型前用 `count_message_tokens` 估算，超了直接 `FAILED` 并写明用量；
+- **步数上限**：防止死循环；
+- **检查点**：每步把 `RuntimeState` 序列化成 JSON（含消息），进程重启后 `load_state()` 就能恢复。
+
+> 检查点不是"日志"，是**可恢复的状态**：必须包含消息、步数、pending 审批、token 用量。
+
+@@ code
+section("预算超限：用 10 token 的预算跑同一个任务")
+rt3 = AgentRuntime(get_model(script=["随便答一句"]), [query_order], actor="U-1001",
+                   config=RuntimeConfig(max_steps=4, token_budget=10))
+failed = rt3.run("查一下 SO20240512001")
+table([{"字段": "status", "值": failed.status},
+       {"字段": "error", "值": failed.error},
+       {"字段": "steps", "值": failed.steps},
+       {"字段": "events", "值": [e["type"] for e in failed.events]}])
+
+@@ code
+section("检查点：从磁盘读回状态")
+runs = list_runs()
+print("最近的 run 检查点：", runs[-3:])
+restored = load_state(done.run_id)
+table([
+    {"字段": "run_id", "值": restored.run_id},
+    {"字段": "task", "值": restored.task},
+    {"字段": "status", "值": restored.status},
+    {"字段": "steps", "值": restored.steps},
+    {"字段": "messages", "值": len(restored.messages)},
+    {"字段": "tokens(in/out)", "值": f"{restored.input_tokens}/{restored.output_tokens}"},
+])
+print("\n恢复后的消息类型：", [type(m).__name__ for m in restored.messages])
+
+@@ md
+## 5. Trace：把一次运行画成树
+
+Runtime 内部用 `Tracer` 记录 `model_call` 与 `tool:*` 两类 span，
+配合事件流，你能回答三个问题：**卡在哪一步、花了多少 token、哪次工具调用慢/失败**。
+
+@@ code
+print(rt.tracer.render()[:1200])
+
+@@ md
+## 6. 与 `create_agent` 对照：谁负责什么
+
+| 能力 | `AgentRuntime`（手写） | `create_agent`（框架） |
+| --- | --- | --- |
+| 循环 | `_loop` 手写 | 编译后的图 |
+| 中断 | `WAITING_APPROVAL` + `approve()` | `interrupt` + `Command(resume=...)` |
+| 权限 | 内置三态判定 | 靠工具内校验 + `HumanInTheLoopMiddleware` |
+| 预算 | `max_steps` / `token_budget` | `ModelCallLimitMiddleware` / `ToolCallLimitMiddleware` |
+| 检查点 | 手写 JSON | `checkpointer`（内存/SQLite/Postgres） |
+| 事件 | `event` 列表 | `stream()` / 回调 / Trace |
+| 适合 | 学习、极简场景、定制流程 | 生产 |
+
+**结论**：框架不是魔法，它把上面这些"必须做的事"标准化了。
+你手写过一遍，才知道该在哪些钩子上加策略。
+
+@@ code
+from langchain.agents import create_agent
+from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+cmp_model = get_model(script=[
+    {"content": "先查订单", "tool_calls": [{"name": "query_order", "args": {"order_id": "SO20240512001"}, "id": "c1"}]},
+    {"content": "需要财务审批", "tool_calls": [{"name": "refund_order", "args": {"order_id": "SO20240512001", "amount": 12800}, "id": "c2"}]},
+    "退款已提交，等待财务复核。",
+])
+cmp_agent = create_agent(cmp_model, tools=[query_order, refund_order],
+                         middleware=[HumanInTheLoopMiddleware(interrupt_on={"refund_order": True})],
+                         checkpointer=InMemorySaver(),
+                         system_prompt="你是电商履约 Agent：先取证，写操作必须审批。")
+cfg = {"configurable": {"thread_id": "cmp-runtime"}}
+with actor_context("U-3001"):
+    cmp_paused = cmp_agent.invoke({"messages": [HumanMessage("给 SO20240512001 退款 12800 元")]}, config=cfg)
+    cmp_done = cmp_agent.invoke(Command(resume={"decisions": [{"type": "approve"}]}), config=cfg)
+
+table([
+    {"实现": "AgentRuntime", "中断点": "refund_order", "消息数": len(done.messages), "终态": done.status},
+    {"实现": "create_agent", "中断点": cmp_paused["__interrupt__"][0].value["action_requests"][0]["name"],
+     "消息数": len(cmp_done["messages"]), "终态": "DONE（图跑完）"},
+])
+print("\ncreate_agent 最终答复：", cmp_done["messages"][-1].content)
+
+@@ md
+## 小结
+
+- **Runtime = 生命周期 + 状态 + 预算 + 权限 + 审批 + 检查点 + 事件**；`agent_learning.runtime` 用 150 行把七件事串起来。
+- **状态机的价值是"可解释"**：停在 `WAITING_APPROVAL`、`MAX_STEPS` 还是 `FAILED`，决定了值班同学该做什么。
+- **权限三态**（允许/需审批/拒绝）比"工具里写 if"清晰得多，且天然可导出成权限矩阵给业务评审。
+- **`ContextVar` 不跨线程**：审批通过后要以审批人身份执行，必须在工具包装层显式绑定身份（本项目已踩过这个坑）。
+- **检查点必须可恢复**：消息、步数、pending、token 都要落盘；框架的 `checkpointer` 就是把这件事标准化。
+
+## 练习
+
+1. 给 `AgentRuntime` 增加"同一工具连续失败 3 次 → 熔断并转人工"的逻辑（可复用 `agent_learning.enterprise.CircuitBreaker`），并补一个事件类型。
+2. 把 `RuntimeConfig.token_budget` 改成"预算消耗 80% 时触发摘要压缩"，写出插入位置与所需状态字段。
+3. 对比 `AgentRuntime` 与 `create_agent` 的检查点格式：如果要把前者迁移到后者的 `checkpointer`，需要做哪些字段映射？列出迁移清单。

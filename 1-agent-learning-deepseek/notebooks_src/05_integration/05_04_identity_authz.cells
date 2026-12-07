@@ -1,0 +1,337 @@
+@@ md
+# 05_04 身份与授权：JWT 校验、Token 交换、租户隔离
+
+> Agent 调用业务系统时，「它是谁」比「它说什么」更重要。
+> 一个没有身份上下文的 Agent，等于一个拥有超级权限的匿名脚本。
+
+本节用 **HMAC-SHA256 手写 JWT**（不引入 PyJWT），把 OIDC 校验的关键点拆开看：
+
+| 要素 | 本节的落点 |
+| --- | --- |
+| 协议 | JWT（header.payload.signature）+ OIDC 的 `iss/aud/exp` 语义 |
+| 鉴权 | 签名校验 → claims 校验 → 角色映射 → 租户隔离，四道关 |
+| 幂等 | token 只读、可重复校验；写操作的幂等由下游业务键保证 |
+| 失败处理 | 过期 / 篡改 / 错 aud / `alg=none` 全部拒绝，错误码可区分 |
+
+> 为什么要手写？因为「会调 `jwt.decode()`」不等于「懂 JWT」。
+> 自己实现一遍签名与 claims 校验，才能看懂线上事故里的 `alg=none` 与 `aud` 配错。
+
+@@ code
+import base64
+import hashlib
+import hmac
+import json
+import time
+from datetime import datetime, timezone
+
+from agent_learning import data
+from agent_learning.config import settings
+from agent_learning.enterprise import ApprovalRequired, actor_context, check_tool_permission
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, kv, section, table
+from agent_learning.tools import refund_order
+
+banner("05_04 身份与授权", "手写 JWT · Token 交换 · 角色映射 · 租户隔离 · 身份注入 Agent")
+print(describe(get_model()))
+
+SECRET = b"demo-oidc-hmac-secret-2024"   # 生产放 KMS，绝不进代码
+ISSUER = "https://idp.example.com"
+AUDIENCE = "agent-platform"
+
+@@ md
+## 1. JWT 三段结构：Base64URL 不是加密
+
+一个 JWT 是 `header.payload.signature`：
+
+```
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 . eyJzdWIiOiJVLTEwMDEiLCJ... . 5rQ7...
+        header（算法）                    payload（claims）            signature
+```
+
+**payload 只是 Base64URL 编码，任何人都能解出来**——所以 JWT 里不能放密码、身份证号。
+签名保护的是「内容没被改」，不是「内容看不见」。
+
+`b64url` 去掉了 `=` 填充并换成 URL 安全字符，这是 JWT 能放进 URL/Header 的原因。
+
+@@ code
+def b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def b64url_decode(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def jwt_encode(claims: dict, secret: bytes = SECRET) -> str:
+    header = {"alg": "HS256", "typ": "JWT"}
+    segments = [
+        b64url(json.dumps(header, separators=(",", ":"), sort_keys=True).encode()),
+        b64url(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode()),
+    ]
+    signing_input = ".".join(segments)
+    signature = hmac.new(secret, signing_input.encode(), hashlib.sha256).digest()
+    return signing_input + "." + b64url(signature)
+
+
+def peek(token: str) -> dict:
+    """不校验、只解码：用于演示「JWT 内容对所有人可见」。"""
+    parts = token.split(".")
+    return {
+        "header": json.loads(b64url_decode(parts[0])),
+        "payload": json.loads(b64url_decode(parts[1])),
+    }
+
+@@ md
+## 2. 校验四道关：签名 → iss → aud → 时间
+
+| 关卡 | 检查什么 | 不做的后果 |
+| --- | --- | --- |
+| 签名 | `HMAC(header.payload)` 是否匹配，且 `alg` 必须是允许的算法 | 攻击者改 payload 提权；`alg=none` 直接绕过 |
+| 签发方 | `iss == 期望的 IdP` | 别的租户/环境的 token 混进来 |
+| 受众 | `aud` 包含本服务 | A 服务的 token 被拿去调 B 服务 |
+| 时间 | `exp > now`，`nbf <= now` | 过期 token 永久有效 |
+
+所有比较都用 `hmac.compare_digest`（常量时间），避免通过响应时间猜签名。
+
+@@ code
+class TokenError(ValueError):
+    """鉴权失败：code 用于返回 401 的 body，前端据此决定是否刷新 token。"""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(f"{code}: {detail}")
+        self.code, self.detail = code, detail
+
+
+def verify_token(token: str, *, secret: bytes = SECRET, audience: str = AUDIENCE,
+                 issuer: str = ISSUER, now: int | None = None) -> dict:
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise TokenError("malformed", "JWT 必须是三段")
+    header = json.loads(b64url_decode(parts[0]))
+    if header.get("alg") != "HS256":  # 关键：白名单算法，拒绝 none/RS256 混淆
+        raise TokenError("alg_not_allowed", str(header.get("alg")))
+
+    signing_input = parts[0] + "." + parts[1]
+    expected = b64url(hmac.new(secret, signing_input.encode(), hashlib.sha256).digest())
+    if not hmac.compare_digest(expected, parts[2]):
+        raise TokenError("signature_invalid", "签名不匹配")
+
+    claims = json.loads(b64url_decode(parts[1]))
+    if claims.get("iss") != issuer:
+        raise TokenError("issuer_mismatch", str(claims.get("iss")))
+    aud = claims.get("aud")
+    if not (audience in aud if isinstance(aud, list) else aud == audience):
+        raise TokenError("audience_mismatch", str(aud))
+    current = int(now if now is not None else time.time())
+    if int(claims.get("exp", 0)) <= current:
+        raise TokenError("token_expired", f"exp={claims.get('exp')}")
+    if int(claims.get("nbf", 0)) > current:
+        raise TokenError("token_not_yet_valid")
+    return claims
+
+@@ code
+def issue_user_token(user_id: str, *, ttl: int = 900, audience: str = AUDIENCE) -> str:
+    users = {u["user_id"]: u for u in data.policies()["users"]}
+    user = users[user_id]
+    now = int(time.time())
+    claims = {
+        "iss": ISSUER, "sub": user_id, "aud": audience, "iat": now, "exp": now + ttl,
+        "name": user["name"], "tenant": user["tenant"], "role": user["role"],
+        "scope": "ecom:read ecom:write kb:read",
+    }
+    return jwt_encode(claims)
+
+
+token = issue_user_token("U-1001")
+view = peek(token)
+print("header :", view["header"])
+print("payload:", json.dumps(view["payload"], ensure_ascii=False))
+print("token  :", token[:48] + "..." + token[-12:])
+print("校验通过:", verify_token(token)["sub"])
+
+@@ md
+## 3. 四种必须拒绝的 token
+
+生产事故里最常见的四类坏 token，下面逐一构造并验证错误码。注意它们**都能被解出 payload**，
+但都过不了校验——这就是「可读 ≠ 可信」。
+
+@@ code
+cases = []
+
+expired = issue_user_token("U-1001", ttl=-60)
+wrong_aud = issue_user_token("U-1001", audience="other-service")
+
+parts = token.split(".")
+forged_payload = json.loads(b64url_decode(parts[1]))
+forged_payload["sub"] = "U-3001"  # 想把客服伪装成财务
+forged = parts[0] + "." + b64url(json.dumps(forged_payload, sort_keys=True).encode()) + "." + parts[2]
+
+none_header = b64url(b'{"alg":"none","typ":"JWT"}')
+none_token = none_header + "." + parts[1] + "."
+
+for name, bad in [("已过期", expired), ("篡改 payload", forged),
+                  ("aud 不匹配", wrong_aud), ("alg=none", none_token), ("格式错误", "abc.def")]:
+    try:
+        verify_token(bad)
+        cases.append({"场景": name, "结果": "❌ 竟然通过了"})
+    except TokenError as exc:
+        cases.append({"场景": name, "错误码": exc.code, "结果": "✓ 已拒绝"})
+
+table(cases)
+assert all("错误码" in row for row in cases), "所有坏 token 都必须被拒绝"
+
+@@ md
+## 4. Token 交换：用户 token → 服务 token（缩权）
+
+Agent 不能拿着**用户的全权 token** 去调所有系统。正确做法是 **Token Exchange**（RFC 8693 思想）：
+
+1. 校验用户 token；
+2. 换发一个**新的服务 token**：`aud` 改成目标服务、`scope` 收窄、TTL 缩短到分钟级；
+3. 用 `act`（actor）声明「这是代表谁在操作」，保留可追溯性。
+
+交换后的 token 即使泄露，损失也被限制在「一个服务 + 几分钟 + 只读」。
+
+@@ code
+def exchange_token(user_token: str, *, audience: str = "erp-service",
+                   scopes: tuple[str, ...] = ("erp:read",)) -> str:
+    user = verify_token(user_token)
+    now = int(time.time())
+    service_claims = {
+        "iss": ISSUER, "sub": "svc-agent-01", "aud": audience,
+        "scope": " ".join(scopes), "tenant": user["tenant"],
+        "act": {"sub": user["sub"], "name": user.get("name")},  # 代表谁
+        "token_use": "service", "iat": now, "exp": now + 300,   # 5 分钟
+    }
+    return jwt_encode(service_claims)
+
+
+svc = exchange_token(token)
+user_claims, svc_claims = verify_token(token), verify_token(svc, audience="erp-service")
+table([
+    {"字段": "sub", "用户 token": user_claims["sub"], "服务 token": svc_claims["sub"]},
+    {"字段": "aud", "用户 token": user_claims["aud"], "服务 token": svc_claims["aud"]},
+    {"字段": "scope", "用户 token": user_claims["scope"], "服务 token": svc_claims["scope"]},
+    {"字段": "TTL(秒)", "用户 token": user_claims["exp"] - user_claims["iat"],
+     "服务 token": svc_claims["exp"] - svc_claims["iat"]},
+])
+print("act（代表谁）:", json.dumps(svc_claims["act"], ensure_ascii=False))
+assert "ecom:write" not in svc_claims["scope"], "服务 token 不应继承写权限"
+
+@@ md
+## 5. 身份映射：JWT 的 `sub` → 业务角色 → 权限
+
+JWT 只告诉你「是谁」（`sub`），不告诉你「能做什么」。后者由 **业务侧策略**决定：
+`sub → data.policies() 的 users → role → allow/deny`。
+
+这一步是安全边界：**不能信任 token 里自带的 `role`**（攻击者可以伪造），
+必须用服务端策略表重新映射。本节为了演示方便，token 里带了 role，但映射函数只认真实策略表。
+
+@@ code
+ROLES = data.policies()["roles"]
+USERS = {u["user_id"]: u for u in data.policies()["users"]}
+
+
+def map_identity(claims: dict) -> dict:
+    user = USERS.get(claims["sub"])
+    if user is None:  # 未知主体一律降级为 guest，而不是报错放行
+        return {"user_id": claims["sub"], "role": "guest", "tenant": claims.get("tenant"),
+                "allow": [], "deny": ["*"]}
+    policy = ROLES[user["role"]]
+    return {"user_id": user["user_id"], "name": user["name"], "role": user["role"],
+            "tenant": user["tenant"], "allow": policy["allow"], "deny": policy["deny"]}
+
+
+identity = map_identity(user_claims)
+kv({"user_id": identity["user_id"], "role": identity["role"], "tenant": identity["tenant"]})
+print("allow:", ", ".join(identity["allow"]))
+print("deny :", ", ".join(identity["deny"]))
+
+
+def require_tenant(claims: dict, resource_tenant: str) -> None:
+    """租户隔离：跨租户访问一律 403，即使角色权限足够。"""
+    if claims.get("tenant") != resource_tenant:
+        raise PermissionError(f"TENANT_FORBIDDEN: token 租户={claims.get('tenant')} 资源租户={resource_tenant}")
+
+
+for tenant in ("ecom", "ops"):
+    try:
+        require_tenant(user_claims, tenant)
+        print(f"访问 {tenant} 资源：✓ 允许")
+    except PermissionError as exc:
+        print(f"访问 {tenant} 资源：✗ {exc}")
+
+@@ md
+## 6. 把身份注入 Agent：`actor_context`
+
+工具层通过 `current_actor()` 读取当前身份，所以只要在调用 Agent 时套一层
+`with actor_context(sub):`，整条调用链（含嵌套工具、审计）都会带上这个身份。
+
+这是「**身份随上下文传播**」的最小实现，生产里等价于把 `SecurityContext` 放进
+请求上下文（FastAPI 的 `Depends` / gRPC 的 metadata / 消息队列的 header）。
+
+下面用同一个退款操作，对比两个身份的结果：客服会被要求审批，财务经理可以直接执行。
+
+@@ code
+def try_refund(user_id: str, amount: float = 12000.0) -> dict:
+    token_local = issue_user_token(user_id)
+    claims_local = verify_token(token_local)
+    who = map_identity(claims_local)
+    try:
+        with actor_context(who["user_id"]):  # ← 身份注入点
+            verdict = check_tool_permission(who["user_id"], "refund_order", {"amount": amount})
+            result = refund_order.invoke({"order_id": "SO20240512001", "amount": amount, "reason": "质量补偿"})
+        return {"user": user_id, "role": who["role"], "needs_approval": verdict["needs_approval"],
+                "result": f"已退款 {result['refunded']:.0f}"}
+    except ApprovalRequired as exc:
+        return {"user": user_id, "role": who["role"], "needs_approval": True,
+                "result": f"转审批：{exc.approver_role}"}
+    except PermissionError as exc:
+        return {"user": user_id, "role": who["role"], "needs_approval": False, "result": f"拒绝：{exc}"}
+
+
+table([try_refund("U-1001"), try_refund("U-3001"), try_refund("U-4001")],
+      columns=["user", "role", "needs_approval", "result"])
+
+@@ md
+### 6.1 审计链里必须留下「谁做的」
+
+写完再看审计日志：`actor` 字段必须是人，而不是 `agent`。
+否则出了事故，只能看到「某个 Agent 退了款」，无法追责到具体操作人。
+
+@@ code
+rows = data.query(
+    "SELECT actor, action, target FROM audit_log WHERE action='refund_order' ORDER BY id DESC LIMIT 4"
+)
+table(rows, columns=["actor", "action", "target"])
+assert any(r["actor"] == "U-3001" for r in rows), "审计里必须能追到真实操作人"
+print("✓ 审计日志记录了真实 actor（身份随上下文传播）")
+
+@@ md
+## 7. 集成检查表：身份与授权的四要素
+
+| 要素 | 必须做 | 常见错误 |
+| --- | --- | --- |
+| 协议 | 校验 `alg` 白名单、`iss`、`aud`、`exp/nbf` | 只验签名不验 claims；接受 `alg=none` |
+| 鉴权 | token → 服务端策略表 → 角色 → allow/deny | 直接相信 token 里的 `role` |
+| 幂等 | token 校验无副作用；写操作另带幂等键 | 把「token 有效」当成「操作只做一次」 |
+| 失败处理 | 401（token 问题）与 403（权限/租户问题）分开 | 所有失败都返回 500，前端无法判断是否刷新 |
+
+三条工程建议：
+
+1. **短 TTL + 交换**：用户 token 分钟级，服务 token 只读且更短；
+2. **租户先行**：先判租户再判角色，避免跨租户越权；
+3. **未知主体降级**：映射不到用户时给 `guest`（无权限），而不是给默认角色。
+
+## 小结
+
+1. JWT 的 payload 是**可读**的，签名只保证「没被改」，敏感信息不能放进去。
+2. 校验必须四道关：签名（含 `alg` 白名单）→ `iss` → `aud` → `exp/nbf`。
+3. Token 交换的本质是**缩权**：换 `aud`、收 `scope`、缩 TTL、用 `act` 保留代表关系。
+4. 角色映射只认服务端策略表；token 里的 `role` 只能当提示，不能当依据。
+5. `actor_context` 让身份沿调用链传播，最终必须落到审计日志的 `actor` 字段。
+
+## 练习
+
+1. 把 `verify_token` 扩展为支持 `RS256`（提示：用 `cryptography` 的公钥验签），并保持 `alg` 白名单，说明为什么不能「按 header 里的 alg 动态选算法」。
+2. 实现 token 自动刷新：服务端返回 `401 + code=token_expired` 时，客户端用 refresh token 换新 access token，并保证并发请求只刷新一次。
+3. 设计多租户 RBAC：在 `policies.json` 的 roles 之外增加 `tenant_overrides`，实现「同一角色在不同租户权限不同」，并给出判定顺序。

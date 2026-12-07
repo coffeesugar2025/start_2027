@@ -1,0 +1,308 @@
+@@ md
+# 05_06 业务系统适配器：邮件 / IM / OA / CRM 的统一接口
+
+> 企业里没有「一个 API 调所有系统」的好事：邮件走 SMTP、IM 走 Webhook、OA 走审批单、CRM 走 REST。
+> Agent 不该为每个渠道写一遍重试、模板、幂等——**统一适配器接口**就是这层防腐层。
+
+本节实现四个适配器，全部**模拟**（不真发邮件/消息），但接口与真实 SDK 对齐：
+
+| 要素 | 统一接口怎么落 |
+| --- | --- |
+| 协议 | `ChannelAdapter.send(Message) -> Receipt`，各适配器内部换协议 |
+| 鉴权 | 适配器持有各自凭证（SMTP 授权码 / IM token / OA appid / CRM OAuth） |
+| 幂等 | `(channel, idempotency_key)` 去重，重复投递返回首个回执 |
+| 失败处理 | 瞬时错误指数退避重试；最终失败进**补偿队列**，切换兜底渠道 |
+
+@@ code
+import json
+import re
+import time
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field, replace
+
+from agent_learning.enterprise import TransientError
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, table
+
+banner("05_06 业务系统适配器", "邮件 / IM / OA / CRM 统一接口 · 模板 · 重试 · 幂等 · 补偿")
+print(describe(get_model()))
+
+
+@dataclass
+class Message:
+    channel: str
+    recipient: str
+    subject: str
+    body: str
+    meta: dict = field(default_factory=dict)
+
+
+@dataclass
+class Receipt:
+    ok: bool
+    channel: str = ""
+    message_id: str = ""
+    attempts: int = 0
+    duplicate: bool = False
+    error: str = ""
+
+@@ md
+## 1. 模板渲染：先校验占位符，再格式化
+
+模板渲染最常见的线上事故是 `KeyError`：业务少传一个字段，通知直接没发出去。
+所以先扫描 `{placeholder}`、比对参数、缺字段立刻报 `TEMPLATE_MISSING`——**宁可失败在发送前**。
+
+`str.format` 还有一个安全坑：模板里若出现 `{__class__}` 可能被用来探测对象属性。
+生产模板应来自受控配置，且禁止用户自定义占位符。
+
+@@ code
+TEMPLATES = {
+    "order_exception": "【{priority}】订单 {order_id} 异常：{exception}。方案：{plan}。预计 {eta} 前处理。",
+    "approval_request": "审批单 {approval_id}：{action}，金额 {amount} 元，申请人 {requester}。",
+}
+
+
+def render(template_name: str, **params) -> str:
+    template = TEMPLATES[template_name]
+    required = set(re.findall(r"\{(\w+)\}", template))
+    missing = required - params.keys()
+    if missing:
+        raise KeyError(f"TEMPLATE_MISSING: {sorted(missing)}")
+    return template.format(**params)
+
+
+body = render("order_exception", priority="P1", order_id="SO20240512001", exception="库存不足",
+              plan="补发 5 台 + 剩余改期", eta="2024-05-15")
+print(body)
+try:
+    render("order_exception", priority="P1")
+except KeyError as exc:
+    print("缺字段被拦截：", exc)
+
+@@ md
+## 2. 统一接口：三行定义，四家实现
+
+`ChannelAdapter` 只约束两件事：`send()` 与 `capabilities`。重试、幂等、回执归一化放在基类里，
+子类只关心「怎么把 Message 变成对方协议的报文」。
+
+`fail_times` 是本节的可控故障注入：让第 1 次调用失败，用来观察重试；不是生产代码。
+
+@@ code
+class ChannelAdapter(ABC):
+    name: str = ""
+    capabilities: dict = {}
+
+    def __init__(self, fail_times: int = 0) -> None:
+        self.fail_times = fail_times
+        self.calls = 0
+        self.outbox: list[dict] = []
+
+    def _maybe_fail(self) -> None:
+        self.calls += 1
+        if self.calls <= self.fail_times:
+            raise TransientError(f"{self.name} 模拟瞬时失败（第 {self.calls} 次）")
+
+    def deliver(self, msg: Message, idem_key: str, store: dict) -> Receipt:
+        key = f"{self.name}:{idem_key}"
+        if key in store:  # 幂等：重复投递直接返回首个回执
+            return replace(store[key], duplicate=True)
+        last_error = ""
+        for attempt in range(1, 4):
+            try:
+                receipt = self.send(msg)
+                receipt.attempts, receipt.duplicate = attempt, False
+                store[key] = receipt
+                return receipt
+            except TransientError as exc:
+                last_error = str(exc)
+                time.sleep(min(0.01 * attempt, 0.03))
+        return Receipt(ok=False, channel=self.name, attempts=3, error=last_error)
+
+    @abstractmethod
+    def send(self, msg: Message) -> Receipt:
+        ...
+
+@@ code
+class EmailAdapter(ChannelAdapter):
+    name = "email"
+    capabilities = {"protocol": "SMTP", "auth": "账号+授权码", "rich": "HTML",
+                    "max_chars": 50000, "callback": "退信", "idempotent": "Message-ID"}
+
+    def send(self, msg: Message) -> Receipt:
+        self._maybe_fail()
+        message_id = f"MAIL-{len(self.outbox) + 1001}"
+        self.outbox.append({"to": msg.recipient, "subject": msg.subject, "body": msg.body[:80]})
+        return Receipt(ok=True, channel=self.name, message_id=message_id)
+
+
+class IMAdapter(ChannelAdapter):
+    name = "im"
+    capabilities = {"protocol": "Webhook/HTTP", "auth": "Bot token", "rich": "卡片 Markdown",
+                    "max_chars": 4096, "callback": "已读/点击", "idempotent": "业务 key"}
+
+    def __init__(self, vendor: str = "wecom", **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.vendor = vendor
+
+    def send(self, msg: Message) -> Receipt:
+        self._maybe_fail()
+        if not msg.recipient:
+            raise ValueError("IM 必须指定 recipient（群 ID 或用户 ID）")
+        if self.vendor == "wecom":
+            payload = {"msgtype": "markdown", "markdown": {"content": msg.body[:2000]}}
+        else:  # Slack
+            payload = {"channel": msg.recipient,
+                       "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": msg.body[:2000]}}]}
+        self.outbox.append(payload)
+        return Receipt(ok=True, channel=self.name, message_id=f"IM-{len(self.outbox):04d}")
+
+@@ code
+class OAAdapter(ChannelAdapter):
+    name = "oa"
+    capabilities = {"protocol": "OA OpenAPI", "auth": "AppID+AppSecret", "rich": "审批表单",
+                    "max_chars": 2000, "callback": "审批回调", "idempotent": "审批单号"}
+
+    def send(self, msg: Message) -> Receipt:
+        self._maybe_fail()
+        form = {"title": msg.subject, "applicant": msg.recipient,
+                "amount": msg.meta.get("amount", 0), "detail": msg.body[:500]}
+        self.outbox.append(form)
+        return Receipt(ok=True, channel=self.name, message_id=f"OA-{len(self.outbox):04d}")
+
+
+class CRMAdapter(ChannelAdapter):
+    name = "crm"
+    capabilities = {"protocol": "REST/JSON", "auth": "OAuth2", "rich": "结构化字段",
+                    "max_chars": 10000, "callback": "同步回执", "idempotent": "external_id"}
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.crm: dict[str, dict] = {}
+
+    def send(self, msg: Message) -> Receipt:
+        self._maybe_fail()
+        customer_id = msg.meta.get("customer_id")
+        if not customer_id:
+            raise ValueError("CRM 同步必须带 customer_id")
+        self.outbox.append({"customer_id": customer_id, "note": msg.body[:120]})
+        self.crm[customer_id] = {"customer_id": customer_id, "note": msg.body[:120],
+                                 "level": msg.meta.get("level", "B")}
+        return Receipt(ok=True, channel=self.name, message_id=f"CRM-{customer_id}")
+
+@@ md
+## 3. 一次异常，四渠道触达
+
+`NotificationHub` 负责编排：为每个渠道生成对应 `Message`，统一走 `deliver`，
+收集回执，失败的进死信队列。真实项目里这就是「通知中心」的雏形。
+
+注意各渠道的 `recipient` 语义不同：邮件是邮箱、IM 是群 ID、OA 是申请人、CRM 是客户 ID。
+统一接口不能统一**语义**，只能统一**调用方式**——这一点必须写进接口文档。
+
+@@ code
+class NotificationHub:
+    def __init__(self, *adapters: ChannelAdapter) -> None:
+        self.adapters = {a.name: a for a in adapters}
+        self.idempotency: dict[str, Receipt] = {}
+        self.dead_letters: list[dict] = []
+
+    def dispatch(self, messages: dict[str, Message], idem_key: str) -> list[Receipt]:
+        receipts = []
+        for name, msg in messages.items():
+            receipt = self.adapters[name].deliver(msg, idem_key, self.idempotency)
+            if not receipt.ok:
+                self.dead_letters.append({"channel": name, "key": idem_key,
+                                          "error": receipt.error, "message": msg})
+            receipts.append(receipt)
+        return receipts
+
+    def replay(self, fallback: str = "im") -> list[Receipt]:
+        results = []
+        for item in list(self.dead_letters):
+            msg = replace(item["message"], channel=fallback, recipient="group:cs-001")
+            receipt = self.adapters[fallback].deliver(msg, item["key"] + "-comp", self.idempotency)
+            if receipt.ok:
+                self.dead_letters.remove(item)
+            results.append(receipt)
+        return results
+
+
+hub = NotificationHub(EmailAdapter(fail_times=1), IMAdapter(), OAAdapter(), CRMAdapter())
+messages = {
+    "email": Message("email", "customer@example.com", "订单异常通知", body),
+    "im": Message("im", "group:cs-001", "", body),
+    "oa": Message("oa", "U-1001", "补发申请", body, meta={"amount": 0, "action": "create_reship"}),
+    "crm": Message("crm", "C1001", "", body, meta={"customer_id": "C1001", "level": "S"}),
+}
+receipts = hub.dispatch(messages, "EV-9001")
+table([{"渠道": r.channel, "成功": r.ok, "回执": r.message_id, "尝试次数": r.attempts,
+        "重复": r.duplicate} for r in receipts])
+
+@@ md
+## 4. 重试 + 幂等：同一事件重复推送，只产生一次副作用
+
+上面 email 的 `attempts=2` 说明第 1 次瞬时失败后重试成功了。
+现在用**同一个幂等键**再推一次：四个渠道都应命中幂等表，返回 `duplicate=True`，
+并且 `outbox` 不增加——这就是「至少一次投递 + 至多一次副作用」。
+
+@@ code
+again = hub.dispatch(messages, "EV-9001")
+table([{"渠道": r.channel, "重复": r.duplicate, "回执": r.message_id} for r in again])
+sizes = {name: len(adapter.outbox) for name, adapter in hub.adapters.items()}
+print("各渠道 outbox 条数：", sizes)
+assert all(r.duplicate for r in again)
+assert sizes == {"email": 1, "im": 1, "oa": 1, "crm": 1}
+
+@@ md
+## 5. 失败补偿：重试也救不回来的，进队列换渠道
+
+重试只能解决**瞬时**故障。如果 CRM 连续 3 次都失败（比如服务下线），就应进入**死信/补偿队列**：
+
+1. 记录失败的渠道、幂等键、原始消息；
+2. 由补偿任务换一个渠道（CRM → IM 群）重投；
+3. 成功后出队；仍失败则告警人工介入。
+
+这比「无限重试」安全：不会把下游打挂，也不会把消息悄悄丢掉。
+
+@@ code
+broken = CRMAdapter(fail_times=99)  # 模拟 CRM 服务长时间不可用
+hub2 = NotificationHub(IMAdapter(), broken)
+crm_msg = {"crm": messages["crm"]}
+failed = hub2.dispatch(crm_msg, "EV-9002")
+print(f"CRM 投递：ok={failed[0].ok} attempts={failed[0].attempts} error={failed[0].error[:40]}")
+print(f"死信队列长度：{len(hub2.dead_letters)}")
+
+replayed = hub2.replay(fallback="im")
+table([{"渠道": r.channel, "成功": r.ok, "回执": r.message_id, "重复": r.duplicate} for r in replayed])
+print(f"补偿后死信队列长度：{len(hub2.dead_letters)}")
+assert not hub2.dead_letters and replayed[0].ok
+
+@@ md
+## 6. 渠道能力对照表（选型直接查这张表）
+
+| 渠道 | 协议 | 鉴权 | 富文本 | 长度上限 | 回执 | 幂等键 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 邮件 | SMTP | 账号 + 授权码 | HTML | 50000 | 退信（异步） | Message-ID |
+| IM（企微/Slack） | Webhook/HTTP | Bot token | 卡片 Markdown | 4096 | 已读/点击 | 业务 key |
+| OA | OpenAPI | AppID + AppSecret | 审批表单 | 2000 | 审批回调 | 审批单号 |
+| CRM | REST/JSON | OAuth2 | 结构化字段 | 10000 | 同步回执 | external_id |
+
+选型经验：
+
+- **时效优先**选 IM，「@到人 + 卡片按钮」；
+- **正式留痕**选邮件（可归档、可审计）；
+- **需要审批**走 OA（有状态机与 SLA）；
+- **客户主数据**才写 CRM（别把通知当 CRM 同步）。
+
+## 小结
+
+1. 统一适配器接口统一的是**调用方式**，不是业务语义；`recipient` 的含义各渠道不同。
+2. 模板渲染先校验占位符、再 `format`，把失败提前到发送之前。
+3. 重试解决瞬时故障，幂等解决重复投递；两者必须同时具备。
+4. 重试耗尽后进补偿队列，换渠道重投——比无限重试安全，也比丢弃可追溯。
+5. 选渠道看能力表：时效、留痕、审批、主数据，四种诉求对应四个系统。
+
+## 练习
+
+1. 给 `ChannelAdapter` 增加 `rate_limit`（如 IM 20 条/分钟），实现令牌桶限流，并保证限流等待期间幂等键仍有效。
+2. 实现「渠道降级链」：IM 失败 → 邮件 → 短信，要求每次降级都记录原因，并给出最终送达率统计。
+3. 设计一个通知模板版本表：模板变更后旧事件仍按创建时的版本渲染，说明为什么不能「永远用最新模板」。

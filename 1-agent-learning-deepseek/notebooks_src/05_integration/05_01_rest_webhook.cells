@@ -1,0 +1,326 @@
+@@ md
+# 05_01 REST 接口与 Webhook：把「能调通」做成「敢上线」
+
+> 第 5 章讲**业务系统集成**：Agent 不能只活在对话框里，它要读 ERP、写 WMS、收审批回调。
+> 本章 8 个 Notebook，每个集成都按同一张检查表验收。
+
+| 要素 | 要回答的问题 | 本节的答案 |
+| --- | --- | --- |
+| 协议（Protocol） | 用什么格式说话？ | HTTP/JSON + REST；Webhook 用 POST + 原始 body |
+| 鉴权（AuthN/AuthZ） | 谁在调用？能调什么？ | `Authorization: Bearer <token>`；HMAC 签名证明「消息来自对方」 |
+| 幂等（Idempotency） | 重试/重复投递会不会做两次？ | `Idempotency-Key` + 服务端去重表 |
+| 失败处理（Failure） | 超时、5xx、重复、伪造怎么办？ | 指数退避重试、错误码分层、时间戳防重放 |
+
+本节全部离线：用 `httpx.MockTransport` 模拟 ERP 服务端，用 `fastapi.testclient.TestClient` 起内存服务，不联网、不发真实请求。
+
+@@ code
+import hashlib
+import hmac
+import json
+import time
+from datetime import datetime, timezone
+
+import httpx
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.testclient import TestClient
+
+from agent_learning import data
+from agent_learning.config import settings
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, kv, section, table
+
+banner("05_01 REST 与 Webhook", "客户端：鉴权 / 分页 / 重试　服务端：FastAPI / 签名 / 幂等")
+print(describe(get_model()))
+
+# 模拟数据只取三个字段，避免输出过长
+DATA = [
+    {"order_id": o["order_id"], "status": o["status"], "amount": o["amount"]}
+    for o in data.orders()
+]
+print(f"模拟订单 {len(DATA)} 条，服务端为内存 MockTransport（不联网）")
+
+@@ md
+## 1. REST 客户端：把「重试」和「分页」写进客户端，而不是散落在业务里
+
+一个生产级 REST 客户端要处理四件事：
+
+1. **鉴权**：token 统一放 header，支持过期刷新（本节只演示注入）；
+2. **分页**：`cursor` 游标式分页，避免 `offset` 在数据变动时漏页/重页；
+3. **重试**：只对 `429 / 5xx` 重试，`4xx` 参数错误重试没有意义；
+4. **错误分层**：把 HTTP 状态翻译成业务可判断的 `code`（`ORDER_NOT_FOUND` 比 `404` 有用）。
+
+下面这个 `ERPClient` 就是后文所有集成客户端的最小骨架。
+
+@@ code
+class APIError(RuntimeError):
+    """把 HTTP 错误翻译成业务错误：调用方只关心 code。"""
+
+    def __init__(self, status: int, code: str, detail: str = "") -> None:
+        super().__init__(f"[{status}] {code}: {detail}")
+        self.status, self.code, self.detail = status, code, detail
+
+
+class ERPClient:
+    RETRY_STATUS = {429, 500, 502, 503, 504}
+
+    def __init__(self, base_url: str, token: str, transport=None, max_retries: int = 3) -> None:
+        self.max_retries = max_retries
+        self.calls: list[dict] = []
+        self._client = httpx.Client(
+            base_url=base_url,
+            transport=transport,
+            timeout=2.0,
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+
+    def close(self) -> None:
+        self._client.close()
+
+    def _request(self, method: str, path: str, **kwargs):
+        for attempt in range(1, self.max_retries + 1):
+            resp = self._client.request(method, path, **kwargs)
+            self.calls.append({"path": path, "status": resp.status_code, "attempt": attempt})
+            if resp.status_code in self.RETRY_STATUS and attempt < self.max_retries:
+                time.sleep(min(0.02 * 2 ** (attempt - 1), 0.2))  # 指数退避
+                continue
+            if resp.status_code >= 400:
+                body = resp.json() if "application/json" in resp.headers.get("content-type", "") else {}
+                raise APIError(resp.status_code, body.get("code", "HTTP_ERROR"), body.get("detail", ""))
+            return resp.json()
+        raise APIError(0, "RETRY_EXHAUSTED", "重试次数耗尽")
+
+    def list_orders(self, page_size: int = 2) -> tuple[list[dict], int]:
+        rows, cursor, pages = [], None, 0
+        while True:
+            params = {"limit": page_size} | ({"cursor": cursor} if cursor else {})
+            page = self._request("GET", "/api/orders", params=params)
+            pages += 1
+            rows.extend(page["items"])
+            cursor = page.get("next_cursor")
+            if not cursor:
+                return rows, pages
+
+    def get_order(self, order_id: str) -> dict:
+        return self._request("GET", f"/api/orders/{order_id}")
+
+@@ md
+## 2. 模拟服务端：一个 handler 覆盖 401 / 503 / 分页 / 404
+
+`httpx.MockTransport` 让我们在**进程内**扮演服务端：请求不经过网络，但客户端代码
+（header、重试、分页、异常）与真实环境完全一致。这里故意让**第一次请求返回 503**，
+用来验证重试真的生效。
+
+@@ code
+SERVER = {"token": "svc-erp-token", "fail_next": True}
+
+
+def erp_handler(request: httpx.Request) -> httpx.Response:
+    auth = request.headers.get("authorization", "")
+    if auth != f"Bearer {SERVER['token']}":
+        return httpx.Response(401, json={"code": "UNAUTHORIZED", "detail": "token 无效"})
+    if SERVER["fail_next"]:  # 注入一次上游抖动
+        SERVER["fail_next"] = False
+        return httpx.Response(503, json={"code": "UPSTREAM_BUSY", "detail": "模拟上游 503"})
+
+    path = request.url.path
+    if path == "/api/orders":
+        limit = int(request.url.params.get("limit", 2))
+        start = int(request.url.params.get("cursor", 0))
+        chunk = DATA[start : start + limit]
+        nxt = str(start + limit) if start + limit < len(DATA) else None
+        return httpx.Response(200, json={"items": chunk, "next_cursor": nxt})
+    if path.startswith("/api/orders/"):
+        oid = path.rsplit("/", 1)[-1]
+        row = next((r for r in DATA if r["order_id"] == oid), None)
+        if row is None:
+            return httpx.Response(404, json={"code": "ORDER_NOT_FOUND", "detail": oid})
+        return httpx.Response(200, json=row)
+    return httpx.Response(404, json={"code": "ROUTE_NOT_FOUND", "detail": path})
+
+
+client = ERPClient("http://erp.internal", "svc-erp-token", transport=httpx.MockTransport(erp_handler))
+orders, pages = client.list_orders(page_size=2)
+print(f"分页拉取 {len(orders)} 条订单，共 {pages} 页；HTTP 调用 {len(client.calls)} 次")
+table(client.calls, columns=["path", "status", "attempt"], limit=10)
+client.close()
+
+@@ md
+## 3. 错误分层：401 不重试，5xx 才重试
+
+同一个客户端，换成错误 token，应当**立刻**抛出 `401 / UNAUTHORIZED`，而不是傻等三次重试。
+这正是「错误码分层」的价值：**可重试**与**不可重试**必须区分，否则会把参数错误放大成流量风暴。
+
+@@ code
+bad = ERPClient("http://erp.internal", "wrong-token", transport=httpx.MockTransport(erp_handler))
+try:
+    bad.get_order("SO20240512001")
+except APIError as exc:
+    print(f"捕获业务错误：status={exc.status} code={exc.code}")
+    print(f"HTTP 调用次数：{len(bad.calls)}（401 不重试）")
+    assert len(bad.calls) == 1
+finally:
+    bad.close()
+
+@@ md
+## 4. FastAPI 服务端：三件事——健康检查、查单、收 Webhook
+
+客户端之外，Agent 平台通常还要**对外提供服务**。下面用三个接口演示最小可用形态：
+
+- `GET /health`：探活，返回模式与时间（K8s readiness/liveness 都用它）；
+- `GET /api/orders/{id}`：标准 REST 查询，带 Bearer 鉴权与 404；
+- `POST /webhooks/erp`：接收 ERP 事件推送，**验签 + 防重放 + 幂等**。
+
+注意 Webhook 必须读 **原始 body**（`await request.body()`）再验签：
+一旦先 `json.loads` 再重新序列化，字段顺序/空格变化就会导致签名对不上。
+
+@@ code
+app = FastAPI(title="ERP Mock Service")
+WEBHOOK_SECRET = b"whsec_demo_2024"
+PROCESSED: dict[str, dict] = {}  # 幂等表：idempotency_key -> 处理结果
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "mode": settings.mode, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+
+@app.get("/api/orders/{order_id}")
+def get_order_api(order_id: str, authorization: str = Header(default="")):
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="缺少 Bearer token")
+    row = next((r for r in DATA if r["order_id"] == order_id), None)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"订单 {order_id} 不存在")
+    return row
+
+@@ md
+### 4.1 Webhook 签名：HMAC-SHA256 + 时间戳
+
+签名方案（与 Stripe / GitHub 同思路）：
+
+```
+signing_input = f"{timestamp}.".encode() + raw_body
+signature     = hex( HMAC-SHA256(secret, signing_input) )
+```
+
+服务端校验三件事，缺一不可：
+
+1. **签名正确**：`hmac.compare_digest` 常量时间比较，防时序侧信道；
+2. **时间戳新鲜**：与当前时间相差不超过 300 秒，防**重放**（replay）；
+3. **幂等键唯一**：同一 `Idempotency-Key` 只产生一次副作用，防**重复投递**。
+
+@@ code
+class SignatureError(ValueError):
+    """验签失败：code 直接对应 HTTP 401 的 detail。"""
+
+
+def sign_payload(secret: bytes, timestamp: str, body: bytes) -> str:
+    return hmac.new(secret, timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+
+
+def verify_signature(secret: bytes, timestamp: str, body: bytes, signature: str,
+                     now: int | None = None, tolerance: int = 300) -> bool:
+    try:
+        ts = int(timestamp)
+    except (TypeError, ValueError):
+        raise SignatureError("timestamp_invalid") from None
+    current = int(now if now is not None else time.time())
+    if abs(current - ts) > tolerance:
+        raise SignatureError("timestamp_expired")
+    if not hmac.compare_digest(sign_payload(secret, timestamp, body), signature):
+        raise SignatureError("signature_mismatch")
+    return True
+
+@@ code
+@app.post("/webhooks/erp")
+async def erp_webhook(
+    request: Request,
+    x_timestamp: str = Header(alias="X-Timestamp"),
+    x_signature: str = Header(alias="X-Signature"),
+    x_idempotency_key: str = Header(alias="X-Idempotency-Key"),
+):
+    raw = await request.body()
+    try:
+        verify_signature(WEBHOOK_SECRET, x_timestamp, raw, x_signature)
+    except SignatureError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from None
+
+    if x_idempotency_key in PROCESSED:  # 幂等：重复投递返回同一结果
+        return {"duplicate": True, **PROCESSED[x_idempotency_key]}
+
+    event = json.loads(raw)
+    result = {"event_id": event["event_id"], "order_id": event["order_id"], "status": event["status"]}
+    PROCESSED[x_idempotency_key] = result
+    return {"duplicate": False, **result}
+
+
+test = TestClient(app)
+body = json.dumps({"event_id": "EV-9001", "order_id": "SO20240512001", "status": "PAID"},
+                  ensure_ascii=False).encode()
+ts = str(int(time.time()))
+
+print("health      ", test.get("/health").json()["status"])
+print("查单        ", test.get("/api/orders/SO20240512001",
+                               headers={"Authorization": "Bearer svc-erp-token"}).json()["status"])
+print("无 token    ", test.get("/api/orders/SO20240512001").status_code)
+
+@@ md
+## 5. 四类 Webhook 场景：正常、重复、篡改、过期
+
+一段代码把四种情况跑全，才能说「这个 Webhook 接口敢上线」。注意重复投递返回
+**200 + duplicate=true**，而不是 409：对推送方来说这是「成功」，只是没产生新副作用。
+
+@@ code
+def push(payload: dict, *, key: str, ts: str, secret: bytes = WEBHOOK_SECRET, tamper: bool = False):
+    raw = json.dumps(payload, ensure_ascii=False).encode()
+    sig = sign_payload(secret, ts, raw)
+    if tamper:
+        raw = raw.replace(b"PAID", b"REFUNDED")  # 签名后改内容
+    return test.post(
+        "/webhooks/erp",
+        content=raw,
+        headers={"X-Timestamp": ts, "X-Signature": sig, "X-Idempotency-Key": key,
+                 "Content-Type": "application/json"},
+    )
+
+
+event = {"event_id": "EV-9001", "order_id": "SO20240512001", "status": "PAID"}
+cases = [
+    ("正常投递", push(event, key="K-1", ts=ts)),
+    ("重复投递", push(event, key="K-1", ts=ts)),
+    ("内容篡改", push(event, key="K-2", ts=ts, tamper=True)),
+    ("时间戳过期", push(event, key="K-3", ts=str(int(time.time()) - 3600))),
+]
+table(
+    [{"场景": name, "HTTP": r.status_code, "结果": r.json().get("duplicate", r.json().get("detail"))}
+     for name, r in cases]
+)
+print(f"幂等表大小：{len(PROCESSED)}（K-1 两次投递只产生一条记录）")
+assert len(PROCESSED) == 1 and cases[1][1].json()["duplicate"] is True
+
+@@ md
+## 6. 集成检查表：REST 与 Webhook 的「四要素」落点
+
+| 要素 | REST 客户端 | FastAPI 服务端 | Webhook |
+| --- | --- | --- | --- |
+| 协议 | HTTP/JSON，cursor 分页 | 路由 + 状态码语义 | POST + 原始 body 验签 |
+| 鉴权 | Bearer token（统一 header） | 逐接口校验 | HMAC-SHA256 证明来源 |
+| 幂等 | 查询天然幂等；写操作带 `Idempotency-Key` | 幂等表去重 | 同左，重复返回 200 |
+| 失败处理 | 只重试 429/5xx + 指数退避 | 4xx/5xx 分层 + `detail` | 401 直接拒绝，不重试 |
+
+生产环境还要补三块，本节留作练习：token 自动刷新、请求/响应体脱敏日志、Webhook 死信队列。
+
+@@ md
+## 小结
+
+1. REST 客户端要把**鉴权、分页、重试、错误分层**收进一个类里，业务代码只处理 `code`。
+2. 只对 `429/5xx` 重试，`4xx` 立即失败——重试策略错了，会把参数错误放大成雪崩。
+3. Webhook 验签必须基于**原始 body**，签名公式 `HMAC(secret, timestamp + "." + body)`。
+4. 防重放靠**时间戳窗口**，防重复靠**幂等键**，两者解决的是不同问题，不能互相替代。
+5. 重复投递返回 `200 + duplicate=true`，让推送方停止重试，同时保证副作用只发生一次。
+
+## 练习
+
+1. 给 `ERPClient` 增加 `refresh_token()`：当服务端返回 `401 + code=TOKEN_EXPIRED` 时，刷新 token 并**只重试一次**；用 MockTransport 模拟该错误验证。
+2. 把 Webhook 的幂等表从 `dict` 换成 SQLite 表，要求「验签通过 → 写幂等表 → 处理业务」在同一事务中，说明为什么顺序不能颠倒。
+3. 设计一个失败 Webhook 的死信队列：连续 3 次处理失败的事件进入 `DEAD` 状态，支持人工重放，并给出表结构。

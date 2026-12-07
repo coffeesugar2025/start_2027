@@ -1,0 +1,277 @@
+@@ md
+# 01_06 记忆（Memory）：短期、长期、语义
+
+> 没有记忆的 Agent 是「金鱼」：每一轮都从零开始，用户要反复重复自己。
+> 但**什么都记**的 Agent 更糟：上下文被垃圾撑爆、成本失控、还可能记住不该记的隐私。
+
+| 类型 | 存什么 | 载体 | 生命周期 | 读取方式 |
+| --- | --- | --- | --- | --- |
+| **短期记忆**（short-term） | 当前会话的消息序列 | LangGraph checkpointer（按 `thread_id`） | 会话/线程 | 全量喂给模型 |
+| **长期记忆**（long-term） | 用户画像、偏好、历史决策 | `BaseStore`（namespace + key） | 跨会话，可永久 | 精确 `get` / 按 namespace 列 |
+| **语义记忆**（semantic） | 事实片段、经验教训 | Store + 向量索引 | 跨会话 + TTL | 相似度检索 top-k |
+
+三者的成本模型完全不同：短期是**每轮 O(历史长度)**，长期是**固定注入**，语义是**检索 top-k 注入**。
+
+@@ code
+import json
+from typing import Annotated, TypedDict
+from operator import add
+
+import warnings
+warnings.filterwarnings("ignore")
+
+from langchain.agents import create_agent
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
+
+from agent_learning.config import settings
+from agent_learning.models import describe, get_embeddings, get_model
+from agent_learning.nb import banner, section, show_messages, table
+from agent_learning.offline import scripted_model
+from agent_learning.tokens import count_message_tokens, count_tokens
+
+banner("01_06 记忆", "短期（checkpointer）/ 长期（Store）/ 语义（向量检索）")
+print(describe(get_model()))
+
+@@ md
+## 1. 短期记忆：`checkpointer` + `thread_id`
+
+短期记忆的机制极其简单：**同一个 `thread_id` 共享同一份消息历史**。
+
+- `thread_id` 是会话主键（一个用户的一次会话）；
+- `checkpointer` 负责持久化（内存 / SQLite / Postgres）；
+- 模型本身**无状态**，"记得"完全靠你把历史重新喂给它。
+
+这也是为什么"换一个 thread_id，Agent 就失忆"——不是 bug，是设计。
+
+@@ code
+saver = InMemorySaver()
+
+
+def mem_agent(script):
+    return create_agent(scripted_model(*script), tools=[], checkpointer=saver,
+                        system_prompt="你是电商履约助手。")
+
+
+thread_a = {"configurable": {"thread_id": "thread-A"}}
+a = mem_agent(["你好，我是履约助手，请提供订单号。", "已记录：SO20240512001 改期至 2024-05-16。"])
+a.invoke({"messages": [HumanMessage("你好")]}, thread_a)
+turn2 = a.invoke({"messages": [HumanMessage("SO20240512001 改期到 5-16")]}, thread_a)
+
+thread_b = {"configurable": {"thread_id": "thread-B"}}
+b = mem_agent(["这是新的会话，我没有你之前的信息。请告诉我订单号。"])
+turn_b = b.invoke({"messages": [HumanMessage("我刚才说改期到几号？")]}, thread_b)
+
+table([
+    {"thread": "thread-A（同一会话第二轮）", "消息数": len(turn2["messages"]), "模型看到的历史": "包含第一轮的用户诉求"},
+    {"thread": "thread-B（新会话）", "消息数": len(turn_b["messages"]), "模型看到的历史": "空白，必须重新问"},
+])
+print("\nthread-A 的消息：")
+show_messages(turn2["messages"])
+print("\nthread-B 的答复：", turn_b["messages"][-1].content)
+
+@@ md
+### 短期记忆的成本：随轮次线性膨胀（而且每轮都要重发）
+
+第 n 轮请求的输入 token = **前 n-1 轮全部消息**。
+10 轮对话、每轮 200 token，第 10 轮的输入就是 2000 token —— 成本线性增长、延迟同步变长。
+
+@@ code
+c = mem_agent([
+    "第 1 轮回复", "第 2 轮回复", "第 3 轮回复", "第 4 轮回复", "第 5 轮回复",
+])
+cfg = {"configurable": {"thread_id": "thread-cost"}}
+rows = []
+for i, text in enumerate(["查 SO20240512001", "库存还够吗", "能补发吗", "改期到几号", "通知客户"], start=1):
+    res = c.invoke({"messages": [HumanMessage(text)]}, cfg)
+    rows.append({"轮次": i, "消息数": len(res["messages"]), "上下文 token": count_message_tokens(res["messages"])})
+table(rows)
+print("\n→ 每轮都在为「全部历史」付费。第 4 行之后如果没有压缩机制，成本会一直涨（解法见 01_07）。")
+
+@@ md
+## 2. 长期记忆：`BaseStore` 的 namespace 设计
+
+`store.put(namespace, key, value)` 里的 **namespace 是一个元组**，它是多租户隔离的天然边界：
+
+```
+("user", "U-1001", "profile")    → 用户画像
+("user", "U-1001", "memories")   → 经验片段（可向量检索）
+("tenant", "ecom", "policies")   → 租户级共享知识
+```
+
+**规则：namespace 必须包含 `tenant_id` 和 `user_id`**，否则跨租户泄漏只是时间问题。
+
+@@ code
+store = InMemoryStore()
+store.put(("user", "U-1001", "profile"), "basic",
+          {"name": "林客服", "role": "customer_service", "level": "S", "preferred_channel": "企业微信"})
+store.put(("user", "U-1001", "memories"), "m1", {"text": "客户 C1001 是战略客户，交付问题必须 2 小时内响应"})
+store.put(("user", "U-1001", "memories"), "m2", {"text": "该客户不接受拆单交付，只接受整单顺延"})
+store.put(("user", "U-2002", "profile"), "basic", {"name": "陈主管", "role": "ops_admin"})
+
+section("按 namespace 精确读取 / 列举")
+table([
+    {"namespace": "user/U-1001/profile", "key": "basic", "value": json.dumps(store.get(("user", "U-1001", "profile"), "basic").value, ensure_ascii=False)[:70]},
+    {"namespace": "user/U-1001/memories", "key": "全部", "value": [i.key for i in store.search(("user", "U-1001", "memories"))]},
+    {"namespace": "user/U-2002/profile", "key": "basic", "value": json.dumps(store.get(("user", "U-2002", "profile"), "basic").value, ensure_ascii=False)[:70]},
+])
+
+@@ md
+## 3. 用户画像：把"长期记忆"注入 system prompt
+
+画像（profile）不是把聊天记录全存下来，而是**结构化提炼**：
+
+| 字段 | 来源 | 更新策略 |
+| --- | --- | --- |
+| 角色 / 等级 | 用户中心（事实） | 覆盖 |
+| 沟通偏好 | 交互观察（推断） | 合并 + 置信度 |
+| 禁忌 / 约束 | 明确声明（强约束） | 追加，不覆盖 |
+| 最近关注 | 近期会话（易过期） | TTL 24h |
+
+**注入原则**：只注入"对本次任务有影响"的字段，别把整份画像塞进 prompt。
+
+@@ code
+class ProfileMemory:
+    """用户画像：读 → 合并更新 → 渲染成 prompt 片段。"""
+
+    def __init__(self, store, user_id: str, tenant: str = "ecom"):
+        self.store, self.ns = store, ("user", user_id, "profile")
+        self.user_id, self.tenant = user_id, tenant
+
+    def load(self) -> dict:
+        item = self.store.get(self.ns, "basic")
+        return dict(item.value) if item else {}
+
+    def update(self, **fields) -> dict:
+        profile = self.load()
+        profile.setdefault("constraints", [])
+        for key, value in fields.items():
+            if key == "constraints":
+                profile["constraints"] = list(dict.fromkeys(profile["constraints"] + list(value)))
+            else:
+                profile[key] = value
+        self.store.put(self.ns, "basic", profile)
+        return profile
+
+    def render(self, keys=("name", "role", "level")) -> str:
+        profile = self.load()
+        base = "；".join(f"{k}={profile[k]}" for k in keys if k in profile)
+        extra = "；".join(profile.get("constraints", [])[:2])
+        return f"[用户画像] {base}" + (f"；约束：{extra}" if extra else "")
+
+
+memory = ProfileMemory(store, "U-1001")
+print("初始画像：", json.dumps(memory.load(), ensure_ascii=False))
+memory.update(preferred_channel="电话", constraints=["不接受拆单交付", "交付异常需 2 小时内响应"])
+print("\n更新后  ：", json.dumps(memory.load(), ensure_ascii=False))
+print("\n注入片段：", memory.render())
+
+@@ md
+## 4. 语义记忆：不是"记住所有话"，而是"能召回相关经验"
+
+语义记忆 = `Store` + **向量索引**。写入时保留原文，检索时用 query 找 top-k：
+
+```python
+store = InMemoryStore(index={"embed": get_embeddings(), "dims": 384, "fields": ["text"]})
+store.search(namespace, query="交付 响应时效", limit=2)
+```
+
+三个必须做的治理动作：
+
+1. **写入去重**：同一事实多次写入会挤占 top-k（用 `key` 做幂等）；
+2. **过期遗忘**：加 `ttl` 或 `expires_at` 字段，检索时过滤；
+3. **相关性阈值**：分数过低就不注入——宁可不记，也别记错。
+
+@@ code
+sem_store = InMemoryStore(index={"embed": get_embeddings(), "dims": 384, "fields": ["text"]})
+MEM_NS = ("user", "U-1001", "memories")
+facts = {
+    "m1": {"text": "客户 C1001 是战略客户，交付异常必须 2 小时内响应", "expires_at": None},
+    "m2": {"text": "该客户不接受拆单交付，只接受整单顺延", "expires_at": None},
+    "m3": {"text": "上次退款走财务经理审批，耗时 6 小时", "expires_at": "2026-01-01"},
+    "m4": {"text": "测试用临时记录：随便聊聊", "expires_at": None},
+}
+for key, value in facts.items():
+    sem_store.put(MEM_NS, key, value)
+
+query = "交付异常要多久响应？可以拆单吗？"
+hits = sem_store.search(MEM_NS, query=query, limit=4)
+table([{"key": h.key, "score": round(getattr(h, "score", 0.0) or 0.0, 3), "text": h.value["text"][:42],
+        "过期": h.value["expires_at"] is not None} for h in hits])
+print("\n→ 检索只取 top-2 + 未过期的记忆注入上下文，而不是把 4 条全塞进去。")
+
+@@ code
+section("遗忘：删除 + TTL 过滤")
+sem_store.delete(MEM_NS, "m4")                       # 主动遗忘（写错了/不该记）
+valid = [h for h in sem_store.search(MEM_NS, query=query, limit=4)
+         if not h.value.get("expires_at") or h.value["expires_at"] > "2026-12-01"]
+print("清理后有效记忆：", [(h.key, h.value["text"][:20]) for h in valid])
+print("剩余 key：", [i.key for i in sem_store.search(MEM_NS, limit=10)])
+
+@@ md
+## 5. 记忆的 token 账本：为什么"少记一点"反而更强
+
+| 方案 | 注入内容 | 每轮固定成本 | 风险 |
+| --- | --- | --- | --- |
+| 无记忆 | 无 | 0 | 反复问用户，体验差 |
+| 全量画像 | 所有字段 + 约束 | 中 | 长得快、容易跑题 |
+| 摘要画像 | 3-5 个关键字段 | 低 | 可能丢细节 |
+| 语义 top-2 | 按 query 检索的 2 条 | 低且**相关** | 检索质量决定上限 |
+
+真实系统里通常是 **摘要画像（固定）+ 语义 top-k（动态）** 的组合。
+
+@@ code
+base_prompt = "你是电商履约助手，先取证再下结论，写操作必须审批。"
+
+# 真实画像通常有几十个字段，这里补几个让对比更接近现实
+memory.update(department="客服一部", region="华东", language="zh-CN", shift="09:00-18:00",
+              recent_orders=["SO20240512001", "SO20240512006"], tags=["战略客户", "承诺达"],
+              notes="历史投诉 2 次，均与交付时效相关；只接受整单顺延，不接受拆单。")
+
+def prompt_tokens(extra: str = "") -> int:
+    return count_tokens(base_prompt + ("\n" + extra if extra else ""))
+
+full_profile = json.dumps(memory.load(), ensure_ascii=False)
+summary_profile = memory.render()
+semantic_top2 = "\n".join(h.value["text"] for h in valid[:2])
+
+table([
+    {"方案": "无记忆", "注入 token": prompt_tokens(), "相对成本": "1.0x"},
+    {"方案": "全量画像 JSON", "注入 token": prompt_tokens(full_profile), "相对成本": f"{prompt_tokens(full_profile)/prompt_tokens():.1f}x"},
+    {"方案": "摘要画像", "注入 token": prompt_tokens(summary_profile), "相对成本": f"{prompt_tokens(summary_profile)/prompt_tokens():.1f}x"},
+    {"方案": "语义 top-2", "注入 token": prompt_tokens(semantic_top2), "相对成本": f"{prompt_tokens(semantic_top2)/prompt_tokens():.1f}x"},
+])
+print("\n摘要画像内容：", summary_profile)
+print("\n语义 top-2：", semantic_top2[:100])
+print("\n注意：这里画像字段还少，差距不明显；现实中画像常有几十个字段，全量注入可达数百至数千 token，")
+print("而摘要画像的 token 基本恒定 —— 这才是「摘要 + top-k」成为默认方案的原因。")
+
+@@ md
+## 6. 该记什么、不该记什么
+
+**该记**：稳定的事实（等级/角色）、明确的约束（"不接受拆单"）、**可复用的教训**（"退款走财务审批耗时 6h"）。
+**不该记**：一次性上下文、可从数据源查到的（订单状态永远以 ERP 为准）、**敏感个人信息**（手机号/身份证/支付信息）。
+
+三个工程要求：
+
+- **写入要过门控**：不是每条消息都值得记，通常由一次"记忆抽取"调用决定；
+- **记忆要可解释**：每条记忆带 `source`（哪次会话、哪条消息）与 `confidence`；
+- **记忆要可删除**：用户要求删除、数据过期、判定错误，都要能一键清掉（GDPR / 个人信息保护法）。
+
+> 记忆是"用户资产"，不是"模型缓存"。搞混这两者，迟早出事。
+
+@@ md
+## 小结
+
+- **短期记忆靠 `thread_id` + checkpointer**：同线程共享历史，换线程即失忆；成本随轮次线性增长（每轮重发全部历史）。
+- **长期记忆靠 `Store` 的 namespace**：`("user", uid, "profile")` 这类分层设计是多租户隔离的底线。
+- **画像要结构化、摘要化**：只注入对任务有影响的字段，全量 JSON 注入是最常见的内存浪费。
+- **语义记忆 = Store + 向量索引 + top-k**，必须配去重、TTL 遗忘、相关性阈值；不治理的语义记忆一定会"记错还理直气壮"。
+- **记忆是用户资产**：写入要门控、每条要可追溯、全部要可删除。
+
+## 练习
+
+1. 给 `ProfileMemory` 增加 `confidence` 与 `source` 字段，并实现"同一字段两次冲突更新时保留置信度更高者"的合并策略。
+2. 用 `count_message_tokens` 统计"10 轮对话 + 每轮注入全量画像"的总输入 token，再对比"仅注入摘要画像"的版本，给出成本下降比例。
+3. 设计"记忆写入门控"：给定一段会话文本，判断哪些句子应该写入长期记忆、哪些应该丢弃，并写出判定规则（提示：稳定性、可复用性、敏感性三个维度）。

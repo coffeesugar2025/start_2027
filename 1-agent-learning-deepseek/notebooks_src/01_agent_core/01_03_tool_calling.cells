@@ -1,0 +1,305 @@
+@@ md
+# 01_03 工具调用（Tool Calling）工程化
+
+> 「模型会调工具」只是起点。真正决定 Agent 稳不稳的是四件事：
+> **参数校验、工具路由、并行执行、错误与结果治理**。
+
+工具调用（Tool Calling）本质上是让模型输出一段**受 Schema 约束的结构化 JSON**：
+
+```json
+{"name": "query_order", "args": {"order_id": "SO20240512001"}}
+```
+
+模型只负责"选哪个工具、填什么参数"，**执行永远在你自己手里** —— 这意味着校验、鉴权、超时、审计都必须由你补上。
+
+@@ code
+from agent_learning.config import settings
+from agent_learning.models import describe, get_model
+from agent_learning.nb import banner, section, show_messages, show_tools, table
+
+banner("01_03 工具调用工程化", "参数校验 → 工具路由 → 并行执行 → 错误与结果治理")
+print(describe(get_model()))
+
+@@ md
+## 1. `@tool` + Pydantic：把参数校验放在模型之外
+
+模型会幻觉出 `amount=-100`、`order_id="SO123"`、`urgency="ASAP"`。
+如果你在工具内部用 `if` 手动校验，代码会迅速腐化；正确做法是把约束写在 **Pydantic `args_schema`** 上：
+
+| 字段 | 约束 | 拦住的问题 |
+| --- | --- | --- |
+| `order_id` | `pattern=^SO\d{11}$` | 幻觉订单号 / 传了 SKU |
+| `amount` | `gt=0, le=100000` | 负数退款、超额退款 |
+| `urgency` | `Enum` | 自由文本导致的歧义分支 |
+
+校验失败会在**进入业务逻辑之前**直接抛 `ValidationError`，这是最便宜的防线。
+
+@@ code
+import json
+from enum import Enum
+
+from pydantic import BaseModel, Field, ValidationError
+from langchain_core.tools import tool
+
+from agent_learning import data
+
+
+class Urgency(str, Enum):
+    normal = "normal"
+    urgent = "urgent"
+
+
+class CompArgs(BaseModel):
+    order_id: str = Field(pattern=r"^SO\d{11}$", description="订单号，例如 SO20240512001")
+    amount: float = Field(gt=0, le=100000, description="补偿金额（元），必须为正")
+    urgency: Urgency = Field(default=Urgency.normal, description="紧急程度")
+
+
+@tool("estimate_compensation", args_schema=CompArgs)
+def estimate_compensation(order_id: str, amount: float, urgency: Urgency = Urgency.normal) -> dict:
+    """估算补偿方案（只读）：按客户等级与金额给出建议审批人与话术要点。"""
+    order = data.find_order(order_id) or {}
+    customer = data.find_customer(order.get("customer_id", "")) or {}
+    return {
+        "order_id": order_id,
+        "amount": amount,
+        "customer_level": customer.get("level", "未知"),
+        "approver": "客服专员" if amount <= 5000 else "财务经理",
+        "urgency": urgency.value,
+        "sla_hours": 4 if urgency is Urgency.urgent else 24,
+    }
+
+print(json.dumps(CompArgs.model_json_schema(), ensure_ascii=False, indent=2)[:600])
+
+@@ code
+section("合法调用")
+print(estimate_compensation.invoke({"order_id": "SO20240512001", "amount": 1200, "urgency": "urgent"}))
+
+section("非法调用：模型幻觉的三种典型")
+for bad in [
+    {"order_id": "SO20240512001", "amount": -100},
+    {"order_id": "12345", "amount": 100},
+    {"order_id": "SO20240512001", "amount": 100, "urgency": "ASAP"},
+]:
+    try:
+        estimate_compensation.invoke(bad)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        print(f"  ✗ {json.dumps(bad, ensure_ascii=False)}")
+        print(f"    → {first['loc']} {first['msg']}  (type={first['type']})")
+
+@@ md
+## 2. 工具路由：工具越多，越容易选错
+
+真实系统里挂 16 个工具时，模型要在 16 个描述里挑一个。
+**描述重合度越高、工具越像，选错概率越大**——尤其容易误选到高危工具（退款/重启）。
+
+下面用两行"字面重合度打分"把这个问题量化（真实模型靠语义，但趋势一致）：
+
+1. **全量 16 个工具**：谁和用户问句的字面重合最多？
+2. **精选 3 个工具**：只在必要工具里选。
+
+@@ code
+from agent_learning.offline import bigrams
+from agent_learning.tools import ALL_TOOLS, TOOL_REGISTRY
+
+QUERY = "SO20240512001 这单还差多少件才能发货"
+FOCUSED = ["query_order", "query_inventory", "search_knowledge"]
+
+
+def routing_scores(query, tools):
+    scores = []
+    for t in tools:
+        overlap = set(bigrams(query)) & set(bigrams(f"{t.name} {t.description}"))
+        scores.append({"tool": t.name, "score": len(overlap), "hit": " ".join(sorted(overlap))[:24]})
+    return sorted(scores, key=lambda r: -r["score"])
+
+
+section("全量 16 个工具的 Top-3")
+table(routing_scores(QUERY, ALL_TOOLS)[:3])
+section("精选 3 个工具的 Top-3")
+table(routing_scores(QUERY, [TOOL_REGISTRY[n] for n in FOCUSED])[:3])
+print("\n↑ 全量时 refund_order 反而排第一：描述里的“单/发货/客户”等字面把高危工具顶了上来。")
+
+@@ code
+section("同一句话，两种工具集下模型的真实选择")
+from langchain_core.messages import HumanMessage
+
+wide = get_model().bind_tools(ALL_TOOLS).invoke([HumanMessage(QUERY)])
+narrow = get_model().bind_tools([TOOL_REGISTRY[n] for n in FOCUSED]).invoke([HumanMessage(QUERY)])
+
+table([
+    {"工具集": "全量 16 个", "选中工具": wide.tool_calls[0]["name"], "参数": json.dumps(wide.tool_calls[0]["args"], ensure_ascii=False)},
+    {"工具集": "精选 3 个", "选中工具": narrow.tool_calls[0]["name"], "参数": json.dumps(narrow.tool_calls[0]["args"], ensure_ascii=False)},
+])
+print("结论：挂工具不是越多越好。生产做法是「按任务/角色挂工具子集」+「路由层（LLMToolSelectorMiddleware）」+「高危工具单独鉴权」。")
+
+@@ md
+## 3. 并行工具调用：一次决策，多个动作
+
+模型可以在**同一条** `AIMessage` 里返回多个 `tool_calls`（例如同时查订单和库存）。
+运行时可以并发执行，再按 `id` 逐个回填 —— 这是降低端到端延迟最有效的手段之一。
+
+要注意两点：
+
+- 并行只对**无依赖**的调用安全；有依赖（先拿订单再查 SKU）必须串行；
+- 并行写操作是事故放大器，**写操作默认串行 + 审批**。
+
+@@ code
+import time
+
+from langchain.agents import create_agent
+from langchain_core.tools import tool
+from agent_learning.offline import scripted_model
+
+
+@tool
+def fetch_erp(order_id: str) -> str:
+    """读取 ERP 订单快照（模拟 150ms 网络延迟）"""
+    time.sleep(0.15)
+    return f"ERP:{order_id} status=PAID"
+
+
+@tool
+def fetch_wms(sku: str) -> str:
+    """读取 WMS 库存快照（模拟 150ms 网络延迟）"""
+    time.sleep(0.15)
+    return f"WMS:{sku} available=6"
+
+
+parallel_model = scripted_model(
+    {"content": "同时查 ERP 与 WMS", "tool_calls": [
+        {"name": "fetch_erp", "args": {"order_id": "SO20240512001"}, "id": "p1"},
+        {"name": "fetch_wms", "args": {"sku": "SKU-1001"}, "id": "p2"},
+    ]},
+    "两路数据都到齐了。",
+)
+agent = create_agent(parallel_model, tools=[fetch_erp, fetch_wms])
+
+start = time.perf_counter()
+res = agent.invoke({"messages": [HumanMessage("查订单和库存")]})
+elapsed = time.perf_counter() - start
+
+show_messages(res["messages"])
+print(f"\n两个 150ms 工具并行执行总耗时：{elapsed:.3f}s（串行至少 0.30s）")
+print("ToolMessage 顺序按 id 回填，不保证与调用顺序一致 —— 所以必须靠 tool_call_id 对齐，而不是靠位置。")
+
+@@ md
+## 4. 错误处理：`handle_tool_error` / `ToolErrorMiddleware`
+
+工具失败是常态：上游 503、超时、参数不合法、权限不足。三种处理层级：
+
+| 层级 | 做法 | 结果 |
+| --- | --- | --- |
+| 不处理（默认） | 异常直接抛出 | 整个 Agent 运行崩溃 ❌ |
+| 工具内兜底 | `try/except` 返回错误字符串 | 模型能看到错误，但代码里到处是 try |
+| 中间件统一兜底 | `ToolErrorMiddleware(on_error=...)` | 统一格式、可观测、可重试 ✅ |
+
+注意：**兜底不等于吞掉错误**。返回给模型的应该是"可读的失败原因 + 是否可重试"，
+而不是 `"error"` 三个字——模型无法据此决策。
+
+@@ code
+from langchain.agents.middleware import ToolErrorMiddleware
+
+
+@tool
+def call_pricing_api(order_id: str) -> str:
+    """调用定价服务（演示上游 503）"""
+    raise RuntimeError("定价服务 503 Service Unavailable")
+
+
+def on_tool_error(exc: Exception, request) -> str:
+    call = getattr(request, "tool_call", None) or {}
+    name = call.get("name") if isinstance(call, dict) else getattr(call, "name", "tool")
+    return f"[已降级] {name} 失败：{type(exc).__name__}: {exc}；可重试=true，请改用历史报价兜底。"
+
+
+broken_model = scripted_model(
+    {"content": "", "tool_calls": [{"name": "call_pricing_api", "args": {"order_id": "SO20240512001"}, "id": "e1"}]},
+    "定价服务不可用，我改用历史报价并标注风险。",
+)
+
+section("A. 不加中间件：异常穿透，运行崩溃")
+try:
+    create_agent(broken_model, tools=[call_pricing_api]).invoke({"messages": [HumanMessage("算价")]})
+except Exception as exc:
+    print(f"  ✗ {type(exc).__name__}: {exc}")
+
+section("B. 加 ToolErrorMiddleware：错误变成可决策的观察")
+safe_model = scripted_model(
+    {"content": "", "tool_calls": [{"name": "call_pricing_api", "args": {"order_id": "SO20240512001"}, "id": "e1"}]},
+    "定价服务不可用，我改用历史报价并标注风险。",
+)
+safe = create_agent(safe_model, tools=[call_pricing_api], middleware=[ToolErrorMiddleware(on_error=on_tool_error)])
+res = safe.invoke({"messages": [HumanMessage("算价")]})
+show_messages(res["messages"])
+
+@@ md
+## 5. 结果裁剪：别让一条 ToolMessage 吃掉整个上下文
+
+一个真实的 `query_order` 返回可能几百到几千 token；`kubectl logs` 动辄上万 token。
+**工具结果直接进上下文，是上下文爆炸的头号原因**（详见 01_07）。
+
+裁剪的三种策略，按信息损失从小到大：
+
+1. **选择性保留字段**（结构化数据首选）：只留模型决策需要的字段；
+2. **截断 + 摘要**（日志/文档）：保留头尾 + 关键行；
+3. **落盘 + 引用**（超长结果）：结果存文件，上下文里只放 `result_id` + 摘要，需要时再读。
+
+@@ code
+from agent_learning.tokens import count_tokens
+
+
+def clip_payload(payload, keep=None, max_chars=600):
+    """策略 1+2：字段白名单 + 硬截断。"""
+    if isinstance(payload, dict):
+        picked = {k: payload[k] for k in (keep or payload) if k in payload}
+        text = json.dumps(picked, ensure_ascii=False, default=str)
+    else:
+        text = str(payload)
+    return text[:max_chars] + ("…[已截断]" if len(text) > max_chars else "")
+
+
+from agent_learning.tools import query_order
+
+full = query_order.invoke({"order_id": "SO20240512001"})
+keep = ["order_id", "status", "exception_type", "priority", "promised_delivery", "lines"]
+clipped = clip_payload(full, keep=keep, max_chars=400)
+
+table([
+    {"版本": "原始结果", "字符数": len(json.dumps(full, ensure_ascii=False)), "token": count_tokens(json.dumps(full, ensure_ascii=False))},
+    {"版本": "白名单+截断", "字符数": len(clipped), "token": count_tokens(clipped)},
+])
+print("\n裁剪后内容：", clipped[:240])
+print("\n保留字段：", keep, "—— 模型判断「能不能按期发货」只需要这些，物流轨迹可以留到用户追问时再取。")
+
+@@ md
+## 6. 工具设计清单（写工具时逐条对照）
+
+| 检查项 | 反例 | 正例 |
+| --- | --- | --- |
+| 名字是动词短语 | `order` | `query_order` / `refund_order` |
+| 描述写"什么时候用" | "查订单" | "根据订单号查询 ERP 订单详情：状态、金额、交期、异常类型" |
+| 参数有约束 | `amount: float` | `amount: float = Field(gt=0, le=100000)` |
+| 读写分离 | 一个工具既查又改 | `query_*` 只读、`write_*` 写、`refund_*` 高危 |
+| 幂等 | 重试就重复退款 | 幂等键 `(order_id, action, idempotency_key)` |
+| 有超时 | 工具卡住 5 分钟 | `run_with_timeout(fn, seconds=5)` |
+| 结果可裁剪 | 返回整个 DB 表 | 只返回决策所需字段 + 分页 |
+| 可审计 | 谁改的不知道 | `data.audit(actor, tool, target, before, after)` |
+
+> 第 4 章会把「幂等 / 超时 / 审计」逐项展开；这里先建立"工具不是普通函数"的意识。
+
+@@ md
+## 小结
+
+- **工具调用 = 模型输出受 Schema 约束的 JSON + 运行时执行**；校验、鉴权、超时、审计都在运行时这一侧。
+- **Pydantic `args_schema` 是最便宜、最有效的防线**：把 `gt/le/pattern/enum` 写在声明里，比写 20 个 `if` 可靠得多。
+- **工具数量直接影响选型准确率**：同一个问句，全量 16 工具时选中了高危的 `refund_order`，精选 3 工具时正确选中 `query_order`。
+- **并行只用于无依赖的读操作**；写操作要串行 + 审批，否则并行度会变成事故半径。
+- **错误要"可决策"，结果要"可裁剪"**：前者用中间件统一格式，后者用字段白名单 + 截断 + 落盘引用。
+
+## 练习
+
+1. 给 `CompArgs` 增加 `reason` 字段（`min_length=5`）并写三条用例，观察 `ValidationError` 的 `loc/type` 差异。
+2. 用 `ToolCallLimitMiddleware(run_limit=2, exit_behavior="end")` 限制模型对同一高危工具的调用次数，构造一个"反复退款"的脚本模型验证效果。
+3. 为 `query_order` 写一个 `clip_payload` 版本，使结果 token 降低 50% 以上且不丢失"能否按期交付"所需信息；用 `count_tokens` 量化并说明取舍。
