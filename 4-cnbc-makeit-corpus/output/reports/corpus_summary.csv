@@ -1,9 +1,9 @@
 ﻿metric,value
-total_documents,101
+total_documents,111
 srt_documents,101
-docx_documents,0
-total_word_occurrences,59380
-unique_normalized_words,6259
-unique_phrases,61053
+docx_documents,10
+total_word_occurrences,109395
+unique_normalized_words,9091
+unique_phrases,122452
 vocabulary_categories,27
-generated_at,2026-12-07T21:02:11.105423
+generated_at,2026-12-07T21:36:33.594999
