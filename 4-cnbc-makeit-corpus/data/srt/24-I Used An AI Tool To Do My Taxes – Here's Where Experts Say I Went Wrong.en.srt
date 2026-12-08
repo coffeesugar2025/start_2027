@@ -1,0 +1,510 @@
+﻿1
+00:00:00,480 --> 00:00:02,110
+Tax time for me is usually pretty
+
+
+2
+00:00:02,120 --> 00:00:04,750
+straightforward. I get my W-2, enter the
+
+
+3
+00:00:04,760 --> 00:00:06,310
+information into my tax software,
+
+
+4
+00:00:06,320 --> 00:00:08,790
+e-file, and I'm done. But, last year was
+
+
+5
+00:00:08,800 --> 00:00:10,550
+a little different. To raise funds for
+
+
+6
+00:00:10,560 --> 00:00:12,390
+my upcoming wedding, I sold most of the
+
+
+7
+00:00:12,400 --> 00:00:13,745
+shares I had bought over the years
+
+
+8
+00:00:13,755 --> 00:00:15,150
+[music] through my company's employee
+
+
+9
+00:00:15,160 --> 00:00:17,150
+stock purchase plan. And that meant I
+
+
+10
+00:00:17,160 --> 00:00:19,310
+might owe capital gains tax. But,
+
+
+11
+00:00:19,320 --> 00:00:21,390
+instead of asking a tax pro for advice,
+
+
+12
+00:00:21,400 --> 00:00:23,150
+I tested out an increasingly popular
+
+
+13
+00:00:23,160 --> 00:00:24,630
+route. [music] More than one in five
+
+
+14
+00:00:24,640 --> 00:00:26,630
+taxpayers say they're planning on using
+
+
+15
+00:00:26,640 --> 00:00:28,810
+AI to help file their 2025 taxes.
+
+
+16
+00:00:28,820 --> 00:00:29,470
+[music]
+
+
+17
+00:00:29,480 --> 00:00:31,150
+I was a little skeptical about trusting
+
+
+18
+00:00:31,160 --> 00:00:33,510
+an AI chatbot with my taxes, but any
+
+
+19
+00:00:33,520 --> 00:00:35,150
+doubts I had fizzled [music] out under
+
+
+20
+00:00:35,160 --> 00:00:37,670
+ChatGPT's cheerfully helpful demeanor.
+
+
+21
+00:00:37,680 --> 00:00:39,590
+And because I was using a paid corporate
+
+
+22
+00:00:39,600 --> 00:00:41,110
+version of the software that wouldn't
+
+
+23
+00:00:41,120 --> 00:00:42,830
+use my data to train OpenAI's [music]
+
+
+24
+00:00:42,840 --> 00:00:44,870
+models, I felt comfortable uploading the
+
+
+25
+00:00:44,880 --> 00:00:47,150
+consolidated 1099 from my brokerage
+
+
+26
+00:00:47,160 --> 00:00:49,590
+firm. ChatGPT broke down the information
+
+
+27
+00:00:49,600 --> 00:00:51,670
+I needed into easy-to-read bullet points
+
+
+28
+00:00:51,680 --> 00:00:53,550
+and told me that all I had [music] to do
+
+
+29
+00:00:53,560 --> 00:00:55,830
+was swap one number from my 1099 for
+
+
+30
+00:00:55,840 --> 00:00:58,430
+another before filing. Easy enough,
+
+
+31
+00:00:58,440 --> 00:01:00,710
+right? But, just to be on the safe side,
+
+
+32
+00:01:00,720 --> 00:01:02,750
+I checked with the CPA. Turns out,
+
+
+33
+00:01:02,760 --> 00:01:05,790
+things weren't so simple. Ask any AI
+
+
+34
+00:01:05,800 --> 00:01:08,670
+model, can I deduct my dog? And the the
+
+
+35
+00:01:08,680 --> 00:01:10,030
+answer that that I would give as a
+
+
+36
+00:01:10,040 --> 00:01:12,110
+professional is it depends because it
+
+
+37
+00:01:12,120 --> 00:01:14,670
+covers our butts, right? But, if you if
+
+
+38
+00:01:14,680 --> 00:01:17,110
+you ask, can I deduct my dog, it will
+
+
+39
+00:01:17,120 --> 00:01:18,870
+start off with yes.
+
+
+40
+00:01:18,880 --> 00:01:20,470
+And I think the challenge that you have
+
+
+41
+00:01:20,480 --> 00:01:22,150
+is how many people just [music] stop
+
+
+42
+00:01:22,160 --> 00:01:23,670
+reading after they get the answer that
+
+
+43
+00:01:23,680 --> 00:01:26,270
+they want to hear. A number ChatGPT told
+
+
+44
+00:01:26,280 --> 00:01:28,070
+me was [music] almost certainly right
+
+
+45
+00:01:28,080 --> 00:01:30,070
+was one I needed to actually calculate
+
+
+46
+00:01:30,080 --> 00:01:32,830
+and verify, the tax pro told me. Plus,
+
+
+47
+00:01:32,840 --> 00:01:35,550
+my 1099 had some fishy data ChatGPT
+
+
+48
+00:01:35,560 --> 00:01:37,630
+hadn't told me about [music] because I
+
+
+49
+00:01:37,640 --> 00:01:39,630
+didn't think to ask. It's a small enough
+
+
+50
+00:01:39,640 --> 00:01:41,990
+error to make, but it shows how easy it
+
+
+51
+00:01:42,000 --> 00:01:44,136
+is to follow AI's advice without doing
+
+
+52
+00:01:44,146 --> 00:01:46,350
+[music] further research. I literally
+
+
+53
+00:01:46,360 --> 00:01:48,430
+took a question from my exam not more
+
+
+54
+00:01:48,440 --> 00:01:50,030
+than a couple of weeks ago, loaded the
+
+
+55
+00:01:50,040 --> 00:01:51,750
+question in. What I love about those
+
+
+56
+00:01:51,760 --> 00:01:53,306
+responses is
+
+
+57
+00:01:53,316 --> 00:01:53,510
+>> [music]
+
+
+58
+00:01:53,520 --> 00:01:55,190
+>> AI will convince you that the sky is
+
+
+59
+00:01:55,200 --> 00:01:58,510
+green, right? It is so convincing. And
+
+
+60
+00:01:58,520 --> 00:02:00,390
+it gave me this this response [music]
+
+
+61
+00:02:00,400 --> 00:02:02,750
+that the mechanics were perfect, but I
+
+
+62
+00:02:02,760 --> 00:02:04,670
+had to take a step back and say, well,
+
+
+63
+00:02:04,680 --> 00:02:06,710
+you're wrong. Part of the problem is
+
+
+64
+00:02:06,720 --> 00:02:08,270
+that large language models may be
+
+
+65
+00:02:08,280 --> 00:02:10,630
+trained on antiquated tax information.
+
+
+66
+00:02:10,640 --> 00:02:12,670
+In many instances, the data that goes
+
+
+67
+00:02:12,680 --> 00:02:16,670
+into a model might be nine or 18 months
+
+
+68
+00:02:16,680 --> 00:02:18,910
+old, and it could actually be very much
+
+
+69
+00:02:18,920 --> 00:02:22,030
+older than that. And obviously, tax laws
+
+
+70
+00:02:22,040 --> 00:02:24,350
+change, right? There is the the recent
+
+
+71
+00:02:24,360 --> 00:02:26,830
+one big beautiful bill act that changed
+
+
+72
+00:02:26,840 --> 00:02:28,830
+the code pretty significantly. Where is
+
+
+73
+00:02:28,840 --> 00:02:31,550
+it going to verify that information? Is
+
+
+74
+00:02:31,560 --> 00:02:33,916
+it going to find an article from 2024,
+
+
+75
+00:02:33,926 --> 00:02:34,510
+[music]
+
+
+76
+00:02:34,520 --> 00:02:37,550
+2025, or 2026? And the difference
+
+
+77
+00:02:37,560 --> 00:02:40,830
+obviously can sway the the results and
+
+
+78
+00:02:40,840 --> 00:02:43,270
+the accuracy of whatever you're using it
+
+
+79
+00:02:43,280 --> 00:02:44,630
+for wildly. [music]
+
+
+80
+00:02:44,640 --> 00:02:46,350
+If you're planning on using an AI for
+
+
+81
+00:02:46,360 --> 00:02:48,150
+help with your taxes, experts say it's
+
+
+82
+00:02:48,160 --> 00:02:50,270
+best to use a thinking model rather than
+
+
+83
+00:02:50,280 --> 00:02:52,430
+an instant chatbot. Some premium plans
+
+
+84
+00:02:52,440 --> 00:02:53,630
+from AI firms allow you to [music]
+
+
+85
+00:02:53,640 --> 00:02:55,910
+toggle between thinking and instant
+
+
+86
+00:02:55,920 --> 00:02:58,150
+mode, but most free versions of chatbots
+
+
+87
+00:02:58,160 --> 00:02:59,910
+are not thinking [music] models. You
+
+
+88
+00:02:59,920 --> 00:03:01,510
+should also be aware of whether an AI
+
+
+89
+00:03:01,520 --> 00:03:03,670
+firm is using the information you upload
+
+
+90
+00:03:03,680 --> 00:03:05,590
+to train its software. Even though that
+
+
+91
+00:03:05,600 --> 00:03:07,322
+information isn't shared publicly,
+
+
+92
+00:03:07,332 --> 00:03:09,070
+[music] you probably don't want ChatGPT
+
+
+93
+00:03:09,080 --> 00:03:10,790
+to have access to your social security
+
+
+94
+00:03:10,800 --> 00:03:12,470
+number. And whether you're using an AI
+
+
+95
+00:03:12,480 --> 00:03:14,190
+or not, it's probably best to
+
+
+96
+00:03:14,200 --> 00:03:15,910
+double-check any questions you have with
+
+
+97
+00:03:15,920 --> 00:03:18,070
+a tax expert. If you make a mistake
+
+
+98
+00:03:18,080 --> 00:03:20,150
+while using [music] AI to do your taxes,
+
+
+99
+00:03:20,160 --> 00:03:21,830
+it could get you in trouble with the
+
+
+100
+00:03:21,840 --> 00:03:24,150
+IRS. And a valid excuse isn't, well, the
+
+
+101
+00:03:24,160 --> 00:03:26,972
+AI made me do it.
+
+
+102
+00:03:26,982 --> 00:03:29,002
+>> [music]
+
+
