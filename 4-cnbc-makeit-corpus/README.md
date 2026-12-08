@@ -122,3 +122,23 @@ pytest -q
 ```
 
 测试覆盖 tokenization、连续短语、SRT 时间戳解析、DOCX 文章切分、数据库外键与完整性等关键逻辑。
+
+## Advanced candidate reports (V2-compatible algorithm upgrade)
+
+The export stage now creates two additional files without changing the SQLite schema:
+
+- `advanced_word_candidates.csv`
+- `advanced_phrase_candidates.csv`
+
+These are **ranked candidates**, not a claim that every item is unknown to the learner or formally certified as CEFR C1/C2. Ranking combines lexical form, a curated academic/domain vocabulary signal, corpus recurrence, and document dispersion. Phrase ranking also requires at least two content words and suppresses known website/source boilerplate. Raw `word_frequency.csv` and `phrase_frequency.csv` remain available for auditability.
+
+Scores are transparent heuristics. Always inspect the attached context before adding an item to a personal learning list. The algorithm does not infer learner knowledge, and it does not use an external CEFR dictionary or POS tagger. The current phrase CSV alone does not contain the marginal token frequencies needed for statistically valid PMI/log-likelihood collocation scoring.
+
+### New output files
+
+| File | Purpose |
+|---|---|
+| `advanced_word_candidates.csv` | Candidate single words, score, frequency, document/article spread, and reasons |
+| `advanced_phrase_candidates.csv` | Candidate expressions with the same evidence plus n-gram length |
+
+The existing V2 import, analysis, database, and report outputs are retained.

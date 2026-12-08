@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cnbc-makeit-corpus"
-version = "2.0.0"
+version = "2.1.0"
 description = "Local English corpus analysis for CNBC Make It SRT and DOCX materials"
 requires-python = ">=3.10"
 dependencies = ["python-docx>=1.1.0"]
