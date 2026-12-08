@@ -1,13 +1,12 @@
-# V2 Advanced algorithm validation
+# V2 Advanced 2.3.0 validation
 
-- Package version: 2.1.0
-- Existing V2 database schema: unchanged
-- Existing ingestion and raw frequency reports: retained
-- New reports: `advanced_word_candidates.csv`, `advanced_phrase_candidates.csv`
-- Unit tests: 15 passed in the build environment
-- Export smoke test: initialized an empty V2 SQLite database and verified all 9 CSV reports are emitted
-- Corpus-data check: ran the phrase scoring function against the supplied `phrase_frequency.csv` (339,515 source rows; 197 corpus documents from the corpus summary). The preview in `validation/advanced_phrase_candidates_preview.csv` contains only candidate rows passing the Advanced-oriented heuristic threshold.
+- Existing V2 SQLite schema and ingestion pipeline: unchanged.
+- Existing raw frequency, document, category, and context reports: retained.
+- Advanced reports: include vocabulary/expression type classifications and real corpus example contexts.
+- Automated tests: 27 passed.
+- Export smoke test: fresh database generated all 9 CSV reports successfully.
+- Supplied `phrase_frequency.csv`: all 339,515 rows inspected; 33 candidates passed the conservative phrase filter using the 111-document corpus summary represented by the supplied data.
+- Preview: `validation/advanced_phrase_candidates_preview.csv`.
+- The complete local SQLite corpus and original SRT/DOCX files were not present in this build workspace, so full 197-article report generation must be run against the user's original local source directories.
 
-Important limitation: the supplied files include phrase-frequency statistics and corpus summary, but not the full SQLite database or complete `word_frequency.csv` / context dataset. Therefore the final Advanced word and phrase reports were not generated from all 197 documents in this build session. The included phrase preview validates the phrase-ranking behavior against the real frequency CSV; a full local run against the user's database is still required to validate complete outputs and inspect phrase contexts.
-
-Scores are transparent ranking heuristics, not formal CEFR labels and not a claim that an item is unknown to the learner. The learner should review the context and mark known/unknown status separately.
+Scores are transparent corpus-learning priorities, not official CEFR/IELTS certifications or claims about learner knowledge.

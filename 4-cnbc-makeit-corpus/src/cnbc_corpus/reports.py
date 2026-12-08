@@ -1,6 +1,6 @@
 import csv
 from pathlib import Path
-from .advanced import score_word, score_phrase, band
+from .advanced import score_word, score_phrase, band, phrase_band, classify_word, classify_phrase
 
 def _write(path, headers, rows):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -71,10 +71,10 @@ def export_reports(conn,out_dir):
                 FROM word_occurrences wo JOIN documents d ON d.id=wo.document_id
                 LEFT JOIN articles a ON a.id=wo.article_id
                 WHERE wo.vocabulary_id=? ORDER BY LENGTH(wo.context) DESC LIMIT 1""", (r["id"],)).fetchone()
-            advanced_words.append((r["lemma"], score, band(score), r["frequency"], r["document_count"], r["article_count"], reason,
+            advanced_words.append((r["lemma"], score, band(score), classify_word(r["lemma"]), r["frequency"], r["document_count"], r["article_count"], reason,
                 ex["context"] if ex else "", ex["title"] if ex else "", ex["article_title"] if ex else ""))
     advanced_words.sort(key=lambda x: (-x[1], -x[4], -x[3], x[0]))
-    _write(out/"advanced_word_candidates.csv", ["lemma","advanced_score","priority","frequency","document_count","article_count","score_reasons","example_context","document_title","article_title"], advanced_words)
+    _write(out/"advanced_word_candidates.csv", ["lemma","advanced_score","priority","vocabulary_type","frequency","document_count","article_count","score_reasons","example_context","document_title","article_title"], advanced_words)
 
     phrases_all = conn.execute("""SELECT p.id,p.phrase,p.n,COUNT(*) frequency,
         COUNT(DISTINCT po.document_id) document_count,COUNT(DISTINCT po.article_id) article_count
@@ -88,10 +88,10 @@ def export_reports(conn,out_dir):
                 FROM phrase_occurrences po JOIN documents d ON d.id=po.document_id
                 LEFT JOIN articles a ON a.id=po.article_id
                 WHERE po.phrase_id=? ORDER BY LENGTH(po.context) DESC LIMIT 1""", (r["id"],)).fetchone()
-            advanced_phrases.append((r["phrase"], r["n"], score, band(score), r["frequency"], r["document_count"], r["article_count"], reason,
+            advanced_phrases.append((r["phrase"], r["n"], score, phrase_band(score), classify_phrase(r["phrase"]), r["frequency"], r["document_count"], r["article_count"], reason,
                 ex["context"] if ex else "", ex["title"] if ex else "", ex["article_title"] if ex else ""))
     advanced_phrases.sort(key=lambda x: (-x[2], -x[5], -x[4], x[0]))
-    _write(out/"advanced_phrase_candidates.csv", ["phrase","n","advanced_score","priority","frequency","document_count","article_count","score_reasons","example_context","document_title","article_title"], advanced_phrases)
+    _write(out/"advanced_phrase_candidates.csv", ["phrase","n","advanced_score","priority","expression_type","frequency","document_count","article_count","score_reasons","example_context","document_title","article_title"], advanced_phrases)
 
     q=conn.execute("""SELECT severity,issue_code,message,source_file_id,document_id,created_at
        FROM quality_issues ORDER BY id""").fetchall()

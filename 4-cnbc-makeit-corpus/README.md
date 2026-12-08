@@ -123,32 +123,39 @@ pytest -q
 
 测试覆盖 tokenization、连续短语、SRT 时间戳解析、DOCX 文章切分、数据库外键与完整性等关键逻辑。
 
-## Advanced candidate reports (V2 Advanced 2.2.0)
+## Advanced reports (V2-compatible 2.3.0)
 
-The Advanced layer ranks **learning candidates**, not official CEFR levels and not words guaranteed to be unknown to the learner. The scoring has been revised to remove the previous word-length bonus: spelling length alone can no longer promote items such as *opportunities*, *immediately*, or *comfortable*.
+The Advanced analysis is an optional ranking layer over the existing V2 database. It does not change SRT/DOCX ingestion, article splitting, SQLite schema, topic classification, or the original frequency reports.
 
-### Scoring principles
+Additional CSV files:
 
-- **Single words:** curated advanced-core and specialist/domain lexical signals, recurrence, and document dispersion. Morphological endings are only weak supporting evidence. Generic/basic vocabulary and function words are suppressed.
-- **Expressions:** require meaningful lexical anchors; common conversational fragments and source boilerplate are suppressed. Uncurated four-token n-grams are excluded because they are frequently sentence fragments. A small curated collocation set can receive high-priority status; other candidates remain review candidates.
-- **Context evidence:** both Advanced CSV reports include an example context and its document/article title, allowing manual sense and usage verification.
-- **No learner-knowledge inference:** the system cannot know whether the learner already knows a word. Use these reports as a shortlist for review.
+- `advanced_word_candidates.csv`: vocabulary candidates, learning-priority score, vocabulary type, corpus counts, and a real example context.
+- `advanced_phrase_candidates.csv`: validated expressions, expression type, phrase-specific priority, corpus counts, and a real example context.
 
-### New output files
+The phrase pipeline now rejects numeric fragments, possessive/name fragments, boilerplate, grammatical boundary fragments, and unverified 3–4 token sentence windows. Reusable multiword expressions are curated and classified separately (business/finance, technology, psychology/society, academic/general expressions). This is deliberately conservative to reduce noise; the candidate list is not a complete dictionary of every useful phrase.
 
-| File | Purpose |
-|---|---|
-| `advanced_word_candidates.csv` | Advanced single-word candidates, score/reasons, frequency, document/article spread, and a real context example |
-| `advanced_phrase_candidates.csv` | Advanced expressions with n-gram length, score/reasons, frequency, document/article spread, and a real context example |
+Scores are corpus-based learning priorities, not official CEFR or IELTS labels and not a measure of what the learner knows. Review each example context before adding an item to a study list.
 
-Raw `word_frequency.csv` and `phrase_frequency.csv` remain unchanged for auditability. The database schema and SRT/DOCX import workflow are unchanged.
+### Run
 
-### Important limitations
+```powershell
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+python -m cnbc_corpus.cli run
+```
 
-- The score is a transparent heuristic, **not** a CEFR/IELTS certification.
-- The current corpus schema does not provide an authoritative external CEFR frequency list or a POS/disambiguation model.
-- Phrase frequency alone does not contain the marginal word frequencies needed for valid PMI/log-likelihood collocation scoring.
-- Topic breadth is not fabricated: the current automatic topic labels may be incomplete, so they are not used as a strong scoring feature.
-- The included `validation/advanced_phrase_candidates_preview.csv` was generated from the user's existing `phrase_frequency.csv` (111 documents). It has no source contexts because the frequency export itself does not contain them; fresh export from the local SQLite database adds contexts.
+Optional improved lemmatization:
 
-The existing V2 import, database, basic statistics, and quality reports are retained.
+```powershell
+pip install ".[nlp]"
+python -m spacy download en_core_web_sm
+```
+
+### 2.3.0 update
+
+- Retained the complete V2 import, analysis, database, topic, and raw report workflow.
+- Reworked Advanced word scoring to remove word-length bonuses and suppress common/basic vocabulary.
+- Reworked phrase selection to prioritize complete, reusable expressions rather than arbitrary adjacent n-grams.
+- Added `vocabulary_type` and `expression_type` classifications to the Advanced CSVs.
+- Added phrase-specific priority bands and corpus-backed example contexts.
+- Added regression tests for the false-positive patterns found in the supplied phrase report.

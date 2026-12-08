@@ -1,264 +1,34 @@
-﻿phrase,n,advanced_score,priority,frequency,document_count,score_reasons
-gross revenue,2,69.9,high-priority candidate,7,5,"advanced/domain lexical anchor: gross, revenue; corpus recurrence supports phrase review; recurs across independent documents"
-psychological flexibility,2,69.6,high-priority candidate,2,2,"advanced/domain lexical anchor: flexibility, psychological; corpus recurrence supports phrase review"
-artificial intelligence,2,68.2,high-priority candidate,16,8,"advanced/domain lexical anchor: artificial, intelligence; corpus recurrence supports phrase review; recurs across independent documents"
-felt artificial intelligence,3,59.0,review candidate,2,2,"advanced/domain lexical anchor: artificial, intelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only"
-additional revenue streams,3,48.5,review candidate,3,3,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-best case scenario,3,48.5,review candidate,3,3,advanced/domain lexical anchor: scenario; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-five franchise locations,3,47.6,review candidate,4,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-2026 earnings already according,4,47.6,review candidate,2,2,advanced/domain lexical anchor: earnings; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-40 franchise locations across,4,47.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-about mcmiller's revenue,3,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-ad revenue pushed,3,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-advertising analytics business,3,47.6,review candidate,2,2,advanced/domain lexical anchor: analytics; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-algorithmic trading sales,3,47.6,review candidate,2,2,advanced/domain lexical anchor: algorithmic; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-annual revenue across,3,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-annual revenue across 40,4,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-basic fundamental tasks,3,47.6,review candidate,2,2,advanced/domain lexical anchor: fundamental; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-boost future revenue,3,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-brand premature franchise,3,47.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-business intelligence firm,3,47.6,review candidate,2,2,advanced/domain lexical anchor: intelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-business model's profitability,3,47.6,review candidate,2,2,advanced/domain lexical anchor: profitability; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-case scenario calling,3,47.6,review candidate,2,2,advanced/domain lexical anchor: scenario; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-combined 2025 revenue according,4,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-declining ad revenue,3,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-develop emotional intelligence,3,47.6,review candidate,2,2,advanced/domain lexical anchor: intelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-distinct category like,3,47.6,review candidate,2,2,advanced/domain lexical anchor: distinct; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-earnings already according,3,47.6,review candidate,2,2,advanced/domain lexical anchor: earnings; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-earnings started outpacing,3,47.6,review candidate,2,2,advanced/domain lexical anchor: earnings; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-emotional intelligence skills,3,47.6,review candidate,2,2,advanced/domain lexical anchor: intelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-fixed rate mortgage,3,47.6,review candidate,2,2,advanced/domain lexical anchor: mortgage; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-franchise locations across,3,47.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-full creative autonomy,3,47.6,review candidate,2,2,advanced/domain lexical anchor: autonomy; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-fundamental human need,3,47.6,review candidate,2,2,advanced/domain lexical anchor: fundamental; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-fundamental tasks often,3,47.6,review candidate,2,2,advanced/domain lexical anchor: fundamental; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-further learning curve,3,47.6,review candidate,2,2,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-gen z's tendency,3,47.6,review candidate,2,2,advanced/domain lexical anchor: tendency; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-generate financial forecasts,3,47.6,review candidate,2,2,advanced/domain lexical anchor: generate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-generate roughly 3 billion,4,47.6,review candidate,2,2,advanced/domain lexical anchor: generate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-generate social media,3,47.6,review candidate,2,2,advanced/domain lexical anchor: generate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-grounded superintelligence peak,3,47.6,review candidate,2,2,advanced/domain lexical anchor: superintelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-handle basic fundamental,3,47.6,review candidate,2,2,advanced/domain lexical anchor: fundamental; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-hefty revenue number,3,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-hustle earnings started,3,47.6,review candidate,2,2,advanced/domain lexical anchor: earnings; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-immediate franchise flop,3,47.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-including shareholder distributions,3,47.6,review candidate,2,2,advanced/domain lexical anchor: shareholder; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-increased nationwide interest,3,47.6,review candidate,2,2,advanced/domain lexical anchor: interest; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-intelligence firm morning,3,47.6,review candidate,2,2,advanced/domain lexical anchor: intelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-it's largely offset,3,47.6,review candidate,2,2,advanced/domain lexical anchor: offset; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-lab grounded superintelligence,3,47.6,review candidate,2,2,advanced/domain lexical anchor: superintelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-learning opportunities rather,3,47.6,review candidate,2,2,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-mcmiller's revenue figures,3,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-nonprofit database m,3,47.6,review candidate,2,2,advanced/domain lexical anchor: nonprofit; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-nonprofit representatives walked,3,47.6,review candidate,2,2,advanced/domain lexical anchor: nonprofit; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-other nonprofit representatives,3,47.6,review candidate,2,2,advanced/domain lexical anchor: nonprofit; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-potential earnings running,3,47.6,review candidate,2,2,advanced/domain lexical anchor: earnings; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-premature franchise scaling,3,47.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-proposed valuation noting,3,47.6,review candidate,2,2,advanced/domain lexical anchor: valuation; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-rational decision making,3,47.6,review candidate,2,2,advanced/domain lexical anchor: rational; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue across 40 locations,4,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue dipped 18 year,4,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue each month,3,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue figures john,3,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue goal within,3,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue number carter,3,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-roughly 40 franchise locations,4,47.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-serious learning curve,3,47.6,review candidate,2,2,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-share revenue figures,3,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-side hustle earnings,3,47.6,review candidate,2,2,advanced/domain lexical anchor: earnings; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-start producing revenue,3,47.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-talent acquisition specialist,3,47.6,review candidate,2,2,advanced/domain lexical anchor: acquisition; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-term thinking rational,3,47.6,review candidate,2,2,advanced/domain lexical anchor: rational; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-thinking rational decision,3,47.6,review candidate,2,2,advanced/domain lexical anchor: rational; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-tilden avenue grinning,3,47.6,review candidate,2,2,advanced/domain lexical anchor: avenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-valuation you're never,3,47.6,review candidate,2,2,advanced/domain lexical anchor: valuation; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-interest rate,2,46.9,review candidate,5,5,advanced/domain lexical anchor: interest; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-million in 2025 revenue,4,46.9,review candidate,5,5,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-learning about,2,46.3,review candidate,5,4,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-age of artificial,3,46.3,review candidate,4,4,advanced/domain lexical anchor: artificial; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-year mortgage,2,46.3,review candidate,4,4,advanced/domain lexical anchor: mortgage; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-learning curve,2,46.2,review candidate,11,8,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-million in revenue,3,46.2,review candidate,9,8,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-annual revenue,2,45.5,review candidate,5,3,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-case scenario,2,45.5,review candidate,4,3,advanced/domain lexical anchor: scenario; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-mortgage payments,2,45.5,review candidate,4,3,advanced/domain lexical anchor: mortgage; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-private equity,2,45.5,review candidate,4,3,advanced/domain lexical anchor: equity; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-revenue figures,2,45.5,review candidate,4,3,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-30 year mortgage,3,45.5,review candidate,3,3,advanced/domain lexical anchor: mortgage; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-ad revenue,2,45.5,review candidate,3,3,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-growing your revenue,3,45.5,review candidate,3,3,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-revenue comes,2,45.5,review candidate,3,3,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-revenue streams,2,45.5,review candidate,3,3,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-interest rates,2,44.9,review candidate,7,5,advanced/domain lexical anchor: interest; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-help you accelerate,3,44.6,review candidate,5,2,advanced/domain lexical anchor: accelerate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-advertising revenue,2,44.6,review candidate,4,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-emotional intelligence,2,44.6,review candidate,4,2,advanced/domain lexical anchor: intelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-five franchise,2,44.6,review candidate,4,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-gross sales,2,44.6,review candidate,4,2,advanced/domain lexical anchor: gross; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-grounded superintelligence,2,44.6,review candidate,4,2,advanced/domain lexical anchor: superintelligence; corpus recurrence supports phrase review
-revenue goal,2,44.6,review candidate,4,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-shareholder letter,2,44.6,review candidate,4,2,advanced/domain lexical anchor: shareholder; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue across,2,44.6,review candidate,3,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-up equity,2,44.6,review candidate,3,2,advanced/domain lexical anchor: equity; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-1 million in revenue,4,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-12.5 million in revenue,4,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-2024 revenue an average,4,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-2024 revenue the wall,4,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-2025 advertising revenue,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-2025 online revenue,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-2026 earnings already,3,44.6,review candidate,2,2,advanced/domain lexical anchor: earnings; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-23 million revenue,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-40 franchise locations,3,44.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-accommodate more customers,3,44.6,review candidate,2,2,advanced/domain lexical anchor: accommodate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-according to nonprofit,3,44.6,review candidate,2,2,advanced/domain lexical anchor: nonprofit; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-achieved profitability,2,44.6,review candidate,2,2,advanced/domain lexical anchor: profitability; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-acquisition specialist,2,44.6,review candidate,2,2,advanced/domain lexical anchor: acquisition; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-advertising analytics,2,44.6,review candidate,2,2,advanced/domain lexical anchor: analytics; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-algorithmic trading,2,44.6,review candidate,2,2,advanced/domain lexical anchor: algorithmic; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-americans interest,2,44.6,review candidate,2,2,advanced/domain lexical anchor: interest; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-analytics business,2,44.6,review candidate,2,2,advanced/domain lexical anchor: analytics; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-analytics marketing,2,44.6,review candidate,2,2,advanced/domain lexical anchor: analytics; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-assets and pulling,3,44.6,review candidate,2,2,advanced/domain lexical anchor: assets; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-attribute the drop,3,44.6,review candidate,2,2,advanced/domain lexical anchor: attribute; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-avenue grinning,2,44.6,review candidate,2,2,advanced/domain lexical anchor: avenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-avoided a fundamental,3,44.6,review candidate,2,2,advanced/domain lexical anchor: fundamental; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-basic fundamental,2,44.6,review candidate,2,2,advanced/domain lexical anchor: fundamental; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-big learning,2,44.6,review candidate,2,2,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-bit of equity,3,44.6,review candidate,2,2,advanced/domain lexical anchor: equity; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-business intelligence,2,44.6,review candidate,2,2,advanced/domain lexical anchor: intelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-cannot ensure,2,44.6,review candidate,2,2,advanced/domain lexical anchor: ensure; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-certainly a learning,3,44.6,review candidate,2,2,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-choose our franchise,3,44.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-claude to generate,3,44.6,review candidate,2,2,advanced/domain lexical anchor: generate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-combined 2025 revenue,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-company equity,2,44.6,review candidate,2,2,advanced/domain lexical anchor: equity; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-creative autonomy,2,44.6,review candidate,2,2,advanced/domain lexical anchor: autonomy; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-distinct category,2,44.6,review candidate,2,2,advanced/domain lexical anchor: distinct; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-dollars in revenue,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-earnings already,2,44.6,review candidate,2,2,advanced/domain lexical anchor: earnings; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-earnings running,2,44.6,review candidate,2,2,advanced/domain lexical anchor: earnings; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-earnings started,2,44.6,review candidate,2,2,advanced/domain lexical anchor: earnings; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-earnings to invest,3,44.6,review candidate,2,2,advanced/domain lexical anchor: earnings; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-enough infrastructure,2,44.6,review candidate,2,2,advanced/domain lexical anchor: infrastructure; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-equity holden,2,44.6,review candidate,2,2,advanced/domain lexical anchor: equity; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-felt artificial,2,44.6,review candidate,2,2,advanced/domain lexical anchor: artificial; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-figures in revenue,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-figures or profitability,3,44.6,review candidate,2,2,advanced/domain lexical anchor: profitability; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-fiscal year,2,44.6,review candidate,2,2,advanced/domain lexical anchor: fiscal; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-forward and learning,3,44.6,review candidate,2,2,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-franchise flop,2,44.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-franchise her goal,3,44.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-franchise owners,2,44.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-franchise scaling,2,44.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-fundamental human,2,44.6,review candidate,2,2,advanced/domain lexical anchor: fundamental; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-fundamental level,2,44.6,review candidate,2,2,advanced/domain lexical anchor: fundamental; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-fundamental tasks,2,44.6,review candidate,2,2,advanced/domain lexical anchor: fundamental; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-further learning,2,44.6,review candidate,2,2,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-future revenue,2,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-generate financial,2,44.6,review candidate,2,2,advanced/domain lexical anchor: generate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-generate roughly,2,44.6,review candidate,2,2,advanced/domain lexical anchor: generate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-generate roughly 3,3,44.6,review candidate,2,2,advanced/domain lexical anchor: generate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-generate social,2,44.6,review candidate,2,2,advanced/domain lexical anchor: generate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-generate the vast,3,44.6,review candidate,2,2,advanced/domain lexical anchor: generate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-global revenue,2,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-hate that valuation,3,44.6,review candidate,2,2,advanced/domain lexical anchor: valuation; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-hefty revenue,2,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-hit a revenue,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-hit her revenue,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-hustle earnings,2,44.6,review candidate,2,2,advanced/domain lexical anchor: earnings; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-immediate franchise,2,44.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-immune its revenue,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-including shareholder,2,44.6,review candidate,2,2,advanced/domain lexical anchor: shareholder; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-infrastructure or trained,3,44.6,review candidate,2,2,advanced/domain lexical anchor: infrastructure; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-insight into,2,44.6,review candidate,2,2,advanced/domain lexical anchor: insight; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-intelligence could eventually,3,44.6,review candidate,2,2,advanced/domain lexical anchor: intelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-intelligence firm,2,44.6,review candidate,2,2,advanced/domain lexical anchor: intelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-intelligence i often,3,44.6,review candidate,2,2,advanced/domain lexical anchor: intelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-intelligence says marni,3,44.6,review candidate,2,2,advanced/domain lexical anchor: intelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-intelligence skills,2,44.6,review candidate,2,2,advanced/domain lexical anchor: intelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-interest from sports,3,44.6,review candidate,2,2,advanced/domain lexical anchor: interest; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-interest in women's,3,44.6,review candidate,2,2,advanced/domain lexical anchor: interest; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-interest the spokesperson,3,44.6,review candidate,2,2,advanced/domain lexical anchor: interest; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-investments generate,2,44.6,review candidate,2,2,advanced/domain lexical anchor: generate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-justify the ticket,3,44.6,review candidate,2,2,advanced/domain lexical anchor: justify; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-large valuation,2,44.6,review candidate,2,2,advanced/domain lexical anchor: valuation; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-largely offset,2,44.6,review candidate,2,2,advanced/domain lexical anchor: offset; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-learning a lesson,3,44.6,review candidate,2,2,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-learning lesson,2,44.6,review candidate,2,2,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-learning opportunities,2,44.6,review candidate,2,2,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-lubetzky's interest,2,44.6,review candidate,2,2,advanced/domain lexical anchor: interest; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-manage your portfolio,3,44.6,review candidate,2,2,advanced/domain lexical anchor: portfolio; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-mcmiller's revenue,2,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-million in 2024 revenue,4,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-million revenue,2,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-model's profitability,2,44.6,review candidate,2,2,advanced/domain lexical anchor: profitability; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-mortgage basics,2,44.6,review candidate,2,2,advanced/domain lexical anchor: mortgage; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-national franchise,2,44.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-nationwide interest,2,44.6,review candidate,2,2,advanced/domain lexical anchor: interest; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-nonprofit database,2,44.6,review candidate,2,2,advanced/domain lexical anchor: nonprofit; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-nonprofit in attendance,3,44.6,review candidate,2,2,advanced/domain lexical anchor: nonprofit; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-nonprofit representatives,2,44.6,review candidate,2,2,advanced/domain lexical anchor: nonprofit; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-nonprofit working,2,44.6,review candidate,2,2,advanced/domain lexical anchor: nonprofit; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-online revenue,2,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-other nonprofit,2,44.6,review candidate,2,2,advanced/domain lexical anchor: nonprofit; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-participate in philanthropic,3,44.6,review candidate,2,2,advanced/domain lexical anchor: philanthropic; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-personal assets,2,44.6,review candidate,2,2,advanced/domain lexical anchor: assets; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-philanthropic causes,2,44.6,review candidate,2,2,advanced/domain lexical anchor: philanthropic; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-portland to accommodate,3,44.6,review candidate,2,2,advanced/domain lexical anchor: accommodate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-potential earnings,2,44.6,review candidate,2,2,advanced/domain lexical anchor: earnings; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-premature franchise,2,44.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-process from mortgage,3,44.6,review candidate,2,2,advanced/domain lexical anchor: mortgage; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-producing revenue,2,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-profitability status,2,44.6,review candidate,2,2,advanced/domain lexical anchor: profitability; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-projected to generate,3,44.6,review candidate,2,2,advanced/domain lexical anchor: generate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-proposed valuation,2,44.6,review candidate,2,2,advanced/domain lexical anchor: valuation; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-rate mortgage,2,44.6,review candidate,2,2,advanced/domain lexical anchor: mortgage; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-rational decision,2,44.6,review candidate,2,2,advanced/domain lexical anchor: rational; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-representing a nonprofit,3,44.6,review candidate,2,2,advanced/domain lexical anchor: nonprofit; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue across 40,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue an average,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue and achieved,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue dipped,2,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue dipped 18,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue each,2,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue for entrepreneurs,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue in 2026 triple,4,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue in december,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue number,2,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue of their,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue pushed,2,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue second open,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue the wall,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-revenue they suggested,3,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-roughly 40 franchise,3,44.6,review candidate,2,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-scenario calling,2,44.6,review candidate,2,2,advanced/domain lexical anchor: scenario; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-serious learning,2,44.6,review candidate,2,2,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-setbacks as learning,3,44.6,review candidate,2,2,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-share revenue,2,44.6,review candidate,2,2,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-shareholder distributions,2,44.6,review candidate,2,2,advanced/domain lexical anchor: shareholder; corpus recurrence supports phrase review
-started learning,2,44.6,review candidate,2,2,advanced/domain lexical anchor: learning; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-subsequent products,2,44.6,review candidate,2,2,advanced/domain lexical anchor: subsequent; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-success with subsequent,3,44.6,review candidate,2,2,advanced/domain lexical anchor: subsequent; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-superintelligence he invests,3,44.6,review candidate,2,2,advanced/domain lexical anchor: superintelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-superintelligence peak,2,44.6,review candidate,2,2,advanced/domain lexical anchor: superintelligence; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-talent acquisition,2,44.6,review candidate,2,2,advanced/domain lexical anchor: acquisition; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-tendency to use,3,44.6,review candidate,2,2,advanced/domain lexical anchor: tendency; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-their mortgage,2,44.6,review candidate,2,2,advanced/domain lexical anchor: mortgage; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-thinking rational,2,44.6,review candidate,2,2,advanced/domain lexical anchor: rational; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-tilden avenue,2,44.6,review candidate,2,2,advanced/domain lexical anchor: avenue; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-time and diversification,3,44.6,review candidate,2,2,advanced/domain lexical anchor: diversification; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-valuation i hate,3,44.6,review candidate,2,2,advanced/domain lexical anchor: valuation; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-valuation noting,2,44.6,review candidate,2,2,advanced/domain lexical anchor: valuation; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-valuation you're,2,44.6,review candidate,2,2,advanced/domain lexical anchor: valuation; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-vendors to justify,3,44.6,review candidate,2,2,advanced/domain lexical anchor: justify; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-wealth disparity,2,44.6,review candidate,2,2,advanced/domain lexical anchor: disparity; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-working in algorithmic,3,44.6,review candidate,2,2,advanced/domain lexical anchor: algorithmic; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-yet a distinct,3,44.6,review candidate,2,2,advanced/domain lexical anchor: distinct; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-z's tendency,2,44.6,review candidate,2,2,advanced/domain lexical anchor: tendency; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-2025 revenue according,3,44.3,review candidate,8,4,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-revenue according,2,44.3,review candidate,8,4,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-additional revenue,2,44.3,review candidate,6,4,advanced/domain lexical anchor: revenue; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-mortgage rates,2,43.5,review candidate,9,3,advanced/domain lexical anchor: mortgage; corpus recurrence supports phrase review; recurs across independent documents; not in curated collocation set: provisional review only
-accelerate your career,3,42.6,review candidate,11,2,advanced/domain lexical anchor: accelerate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-franchise locations,2,42.6,review candidate,6,2,advanced/domain lexical anchor: franchise; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
-relationships and accelerate,3,42.6,review candidate,6,2,advanced/domain lexical anchor: accelerate; corpus recurrence supports phrase review; not in curated collocation set: provisional review only
+﻿phrase,n,advanced_score,priority,expression_type,frequency,document_count,score_reasons
+gross revenue,2,58.7,high-priority candidate,business_finance,7,5,"expression type: business_finance; lexical anchors: gross, revenue; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation"
+artificial intelligence,2,57.3,high-priority candidate,technology,16,8,"expression type: technology; lexical anchors: artificial, intelligence; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation"
+interest rate,2,53.7,review candidate,business_finance,5,5,expression type: business_finance; lexical anchors: interest; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+annual revenue,2,52.6,review candidate,business_finance,5,3,expression type: business_finance; lexical anchors: revenue; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+mortgage payments,2,52.6,review candidate,business_finance,4,3,expression type: business_finance; lexical anchors: mortgage; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+private equity,2,52.6,review candidate,business_finance,4,3,expression type: business_finance; lexical anchors: equity; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+revenue figures,2,52.6,review candidate,business_finance,4,3,expression type: business_finance; lexical anchors: revenue; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+ad revenue,2,52.6,review candidate,business_finance,3,3,expression type: business_finance; lexical anchors: revenue; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+additional revenue streams,3,52.6,review candidate,business_finance,3,3,expression type: business_finance; lexical anchors: revenue; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+best case scenario,3,52.6,review candidate,general_expression,3,3,expression type: general_expression; lexical anchors: scenario; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+revenue streams,2,52.6,review candidate,business_finance,3,3,expression type: business_finance; lexical anchors: revenue; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+advertising revenue,2,51.9,review candidate,business_finance,4,2,expression type: business_finance; lexical anchors: revenue; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+emotional intelligence,2,51.9,review candidate,psychology_society,4,2,expression type: psychology_society; lexical anchors: intelligence; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+gross sales,2,51.9,review candidate,business_finance,4,2,expression type: business_finance; lexical anchors: gross; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+shareholder letter,2,51.9,review candidate,business_finance,4,2,expression type: business_finance; lexical anchors: shareholder; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+algorithmic trading,2,51.9,review candidate,technology,2,2,expression type: technology; lexical anchors: algorithmic; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+algorithmic trading sales,3,51.9,review candidate,technology,2,2,expression type: technology; lexical anchors: algorithmic; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+bureaucratic institutions,2,51.9,review candidate,psychology_society,2,2,expression type: psychology_society; lexical anchors: bureaucratic; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+business intelligence,2,51.9,review candidate,business_finance,2,2,expression type: business_finance; lexical anchors: intelligence; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+business intelligence firm,3,51.9,review candidate,business_finance,2,2,expression type: business_finance; lexical anchors: intelligence; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+career trajectory,2,51.9,review candidate,general_expression,2,2,expression type: general_expression; lexical anchors: trajectory; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+develop emotional intelligence,3,51.9,review candidate,psychology_society,2,2,expression type: psychology_society; lexical anchors: intelligence; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+emotional intelligence skills,3,51.9,review candidate,psychology_society,2,2,expression type: psychology_society; lexical anchors: intelligence; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+fixed rate mortgage,3,51.9,review candidate,business_finance,2,2,expression type: business_finance; lexical anchors: mortgage; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+full creative autonomy,3,51.9,review candidate,psychology_society,2,2,expression type: psychology_society; lexical anchors: autonomy; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+premature franchise scaling,3,51.9,review candidate,business_finance,2,2,expression type: business_finance; lexical anchors: franchise; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+psychological flexibility,2,51.9,review candidate,psychology_society,2,2,expression type: psychology_society; lexical anchors: psychological; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+rational decision making,3,51.9,review candidate,psychology_society,2,2,expression type: psychology_society; lexical anchors: rational; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+shareholder distributions,2,51.9,review candidate,business_finance,2,2,expression type: business_finance; lexical anchors: shareholder; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+talent acquisition,2,51.9,review candidate,business_finance,2,2,expression type: business_finance; lexical anchors: acquisition; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+talent acquisition specialist,3,51.9,review candidate,business_finance,2,2,expression type: business_finance; lexical anchors: acquisition; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+interest rates,2,51.7,review candidate,business_finance,7,5,expression type: business_finance; lexical anchors: interest; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
+franchise locations,2,49.9,review candidate,business_finance,6,2,expression type: business_finance; lexical anchors: franchise; validated phrase structure; corpus recurrence evidence; curated reusable expression/collocation
