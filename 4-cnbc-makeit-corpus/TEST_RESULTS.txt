@@ -1,17 +1,12 @@
-CNBC Make It Corpus V2 Advanced 2.3.0
+CNBC Make It Corpus V2 Advanced 2.3.1
 
 Automated tests:
 Command: PYTHONPATH=src python -m pytest -q
-Result: 27 passed
+Result: 28 passed
 
-Export smoke test:
-Initialized a fresh SQLite database and generated all 9 CSV reports successfully.
+Export regression test:
+Initialized a fresh SQLite database, inserted repeated word and phrase occurrences across two documents, and exported all reports. Both Advanced candidate reports sorted and wrote successfully.
 Result: PASS
 
-Real phrase-frequency validation:
-Inspected all 339,515 rows in the supplied phrase_frequency.csv.
-33 phrase candidates passed the conservative structural and lexical filter.
-Preview: validation/advanced_phrase_candidates_preview.csv
-
 Scope limitation:
-The complete local SQLite database and all original SRT/DOCX files were not present in the build workspace. Therefore this package was not run against the user's full 197-article local corpus here. The final full-corpus reports are generated when the user runs the project locally against the existing source directories.
+The complete local SQLite database and all original SRT/DOCX files were not present in the build workspace. Therefore this package was not run against the user's full local corpus. The user's existing database should be retained; do not re-ingest solely for this hotfix.

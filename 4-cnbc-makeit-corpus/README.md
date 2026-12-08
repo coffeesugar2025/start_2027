@@ -123,7 +123,7 @@ pytest -q
 
 测试覆盖 tokenization、连续短语、SRT 时间戳解析、DOCX 文章切分、数据库外键与完整性等关键逻辑。
 
-## Advanced reports (V2-compatible 2.3.0)
+## Advanced reports (V2-compatible 2.3.1)
 
 The Advanced analysis is an optional ranking layer over the existing V2 database. It does not change SRT/DOCX ingestion, article splitting, SQLite schema, topic classification, or the original frequency reports.
 
@@ -159,3 +159,9 @@ python -m spacy download en_core_web_sm
 - Added `vocabulary_type` and `expression_type` classifications to the Advanced CSVs.
 - Added phrase-specific priority bands and corpus-backed example contexts.
 - Added regression tests for the false-positive patterns found in the supplied phrase report.
+
+
+### 2.3.1 hotfix
+
+- Fixed Advanced candidate sorting during CSV export.
+- Added an SQLite-backed export regression test covering both Advanced word and phrase reports.
