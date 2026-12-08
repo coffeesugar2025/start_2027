@@ -1,2 +1,8 @@
-...............                                                          [100%]
-15 passed in 0.15s
+CNBC Make It Corpus V2 Advanced 2.2.0
+
+Test command: PYTHONPATH=src python -m pytest -q
+Result: 19 passed
+
+Smoke test: initialized a fresh SQLite database and exported all 9 CSV reports successfully.
+Validation: advanced phrase candidate preview generated from the user's phrase_frequency.csv (111 documents).
+Limitation: the complete 197-article corpus was not available in the package workspace; full-corpus database analysis must be run locally against the user's original database/source files.

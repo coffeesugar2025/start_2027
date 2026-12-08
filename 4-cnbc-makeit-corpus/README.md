@@ -123,22 +123,32 @@ pytest -q
 
 测试覆盖 tokenization、连续短语、SRT 时间戳解析、DOCX 文章切分、数据库外键与完整性等关键逻辑。
 
-## Advanced candidate reports (V2-compatible algorithm upgrade)
+## Advanced candidate reports (V2 Advanced 2.2.0)
 
-The export stage now creates two additional files without changing the SQLite schema:
+The Advanced layer ranks **learning candidates**, not official CEFR levels and not words guaranteed to be unknown to the learner. The scoring has been revised to remove the previous word-length bonus: spelling length alone can no longer promote items such as *opportunities*, *immediately*, or *comfortable*.
 
-- `advanced_word_candidates.csv`
-- `advanced_phrase_candidates.csv`
+### Scoring principles
 
-These are **ranked candidates**, not a claim that every item is unknown to the learner or formally certified as CEFR C1/C2. Ranking combines lexical form, a curated academic/domain vocabulary signal, corpus recurrence, and document dispersion. Phrase ranking also requires at least two content words and suppresses known website/source boilerplate. Raw `word_frequency.csv` and `phrase_frequency.csv` remain available for auditability.
-
-Scores are transparent heuristics. Always inspect the attached context before adding an item to a personal learning list. The algorithm does not infer learner knowledge, and it does not use an external CEFR dictionary or POS tagger. The current phrase CSV alone does not contain the marginal token frequencies needed for statistically valid PMI/log-likelihood collocation scoring.
+- **Single words:** curated advanced-core and specialist/domain lexical signals, recurrence, and document dispersion. Morphological endings are only weak supporting evidence. Generic/basic vocabulary and function words are suppressed.
+- **Expressions:** require meaningful lexical anchors; common conversational fragments and source boilerplate are suppressed. Uncurated four-token n-grams are excluded because they are frequently sentence fragments. A small curated collocation set can receive high-priority status; other candidates remain review candidates.
+- **Context evidence:** both Advanced CSV reports include an example context and its document/article title, allowing manual sense and usage verification.
+- **No learner-knowledge inference:** the system cannot know whether the learner already knows a word. Use these reports as a shortlist for review.
 
 ### New output files
 
 | File | Purpose |
 |---|---|
-| `advanced_word_candidates.csv` | Candidate single words, score, frequency, document/article spread, and reasons |
-| `advanced_phrase_candidates.csv` | Candidate expressions with the same evidence plus n-gram length |
+| `advanced_word_candidates.csv` | Advanced single-word candidates, score/reasons, frequency, document/article spread, and a real context example |
+| `advanced_phrase_candidates.csv` | Advanced expressions with n-gram length, score/reasons, frequency, document/article spread, and a real context example |
 
-The existing V2 import, analysis, database, and report outputs are retained.
+Raw `word_frequency.csv` and `phrase_frequency.csv` remain unchanged for auditability. The database schema and SRT/DOCX import workflow are unchanged.
+
+### Important limitations
+
+- The score is a transparent heuristic, **not** a CEFR/IELTS certification.
+- The current corpus schema does not provide an authoritative external CEFR frequency list or a POS/disambiguation model.
+- Phrase frequency alone does not contain the marginal word frequencies needed for valid PMI/log-likelihood collocation scoring.
+- Topic breadth is not fabricated: the current automatic topic labels may be incomplete, so they are not used as a strong scoring feature.
+- The included `validation/advanced_phrase_candidates_preview.csv` was generated from the user's existing `phrase_frequency.csv` (111 documents). It has no source contexts because the frequency export itself does not contain them; fresh export from the local SQLite database adds contexts.
+
+The existing V2 import, database, basic statistics, and quality reports are retained.

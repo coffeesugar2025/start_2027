@@ -8,7 +8,7 @@ from .reports import export_reports
 from .quality import run_checks
 
 def build_parser():
-    p=argparse.ArgumentParser(prog="cnbc-corpus",description="CNBC Make It corpus V2")
+    p=argparse.ArgumentParser(prog="cnbc-corpus",description="CNBC Make It corpus V2 Advanced")
     sub=p.add_subparsers(dest="command",required=True)
     for name in ("ingest","analyze","export","check","run"):
         sp=sub.add_parser(name)

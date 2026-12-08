@@ -57,31 +57,41 @@ def export_reports(conn,out_dir):
        ORDER BY wo.id LIMIT 50000""").fetchall()
     _write(out/"word_contexts_sample.csv",["lemma","surface_form","document_title","source_type","article_title","segment_index","token_index","context"],
        [[r[k] for k in r.keys()] for r in contexts])
-    # Advanced candidate reports: rank learning value rather than raw frequency.
+    # Evidence-led Advanced candidate reports with real corpus context.
     total_docs = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
-    words_all = conn.execute("""SELECT v.lemma,COUNT(*) frequency,
+    words_all = conn.execute("""SELECT v.id,v.lemma,COUNT(*) frequency,
         COUNT(DISTINCT wo.document_id) document_count,COUNT(DISTINCT wo.article_id) article_count
         FROM vocabulary v JOIN word_occurrences wo ON wo.vocabulary_id=v.id
         GROUP BY v.id""").fetchall()
     advanced_words = []
     for r in words_all:
         score, reason = score_word(r["lemma"], r["frequency"], r["document_count"], total_docs)
-        if score >= 40:
-            advanced_words.append((r["lemma"], score, band(score), r["frequency"], r["document_count"], r["article_count"], reason))
+        if score >= 35:
+            ex = conn.execute("""SELECT wo.context,d.title,COALESCE(a.title,'') article_title
+                FROM word_occurrences wo JOIN documents d ON d.id=wo.document_id
+                LEFT JOIN articles a ON a.id=wo.article_id
+                WHERE wo.vocabulary_id=? ORDER BY LENGTH(wo.context) DESC LIMIT 1""", (r["id"],)).fetchone()
+            advanced_words.append((r["lemma"], score, band(score), r["frequency"], r["document_count"], r["article_count"], reason,
+                ex["context"] if ex else "", ex["title"] if ex else "", ex["article_title"] if ex else ""))
     advanced_words.sort(key=lambda x: (-x[1], -x[4], -x[3], x[0]))
-    _write(out/"advanced_word_candidates.csv", ["lemma","advanced_score","priority","frequency","document_count","article_count","score_reasons"], advanced_words)
+    _write(out/"advanced_word_candidates.csv", ["lemma","advanced_score","priority","frequency","document_count","article_count","score_reasons","example_context","document_title","article_title"], advanced_words)
 
-    phrases_all = conn.execute("""SELECT p.phrase,p.n,COUNT(*) frequency,
+    phrases_all = conn.execute("""SELECT p.id,p.phrase,p.n,COUNT(*) frequency,
         COUNT(DISTINCT po.document_id) document_count,COUNT(DISTINCT po.article_id) article_count
         FROM phrases p JOIN phrase_occurrences po ON po.phrase_id=p.id
         GROUP BY p.id""").fetchall()
     advanced_phrases = []
     for r in phrases_all:
         score, reason = score_phrase(r["phrase"], r["frequency"], r["document_count"], total_docs)
-        if score >= 40:
-            advanced_phrases.append((r["phrase"], r["n"], score, band(score), r["frequency"], r["document_count"], r["article_count"], reason))
+        if score >= 35:
+            ex = conn.execute("""SELECT po.context,d.title,COALESCE(a.title,'') article_title
+                FROM phrase_occurrences po JOIN documents d ON d.id=po.document_id
+                LEFT JOIN articles a ON a.id=po.article_id
+                WHERE po.phrase_id=? ORDER BY LENGTH(po.context) DESC LIMIT 1""", (r["id"],)).fetchone()
+            advanced_phrases.append((r["phrase"], r["n"], score, band(score), r["frequency"], r["document_count"], r["article_count"], reason,
+                ex["context"] if ex else "", ex["title"] if ex else "", ex["article_title"] if ex else ""))
     advanced_phrases.sort(key=lambda x: (-x[2], -x[5], -x[4], x[0]))
-    _write(out/"advanced_phrase_candidates.csv", ["phrase","n","advanced_score","priority","frequency","document_count","article_count","score_reasons"], advanced_phrases)
+    _write(out/"advanced_phrase_candidates.csv", ["phrase","n","advanced_score","priority","frequency","document_count","article_count","score_reasons","example_context","document_title","article_title"], advanced_phrases)
 
     q=conn.execute("""SELECT severity,issue_code,message,source_file_id,document_id,created_at
        FROM quality_issues ORDER BY id""").fetchall()

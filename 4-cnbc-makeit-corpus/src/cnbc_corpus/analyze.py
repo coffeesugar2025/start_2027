@@ -28,7 +28,7 @@ def analyze(conn, min_ngram=2, max_ngram=4, context_window=90):
     lemmatizer = Lemmatizer()
     run_id = conn.execute(
         "INSERT INTO analysis_runs(engine_version,lemma_backend,config_json,started_at,status) VALUES(?,?,?,?,?)",
-        ("2.1.0",lemmatizer.backend,json.dumps({"min_ngram":min_ngram,"max_ngram":max_ngram}),now_iso(),"running")
+        ("2.2.0",lemmatizer.backend,json.dumps({"min_ngram":min_ngram,"max_ngram":max_ngram}),now_iso(),"running")
     ).lastrowid
     conn.execute("DELETE FROM word_occurrences")
     conn.execute("DELETE FROM phrase_occurrences")

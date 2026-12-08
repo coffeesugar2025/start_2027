@@ -12,3 +12,15 @@
 - CNBC：200篇泛听，40遍作为单篇迭代上限。
 - Modern Family：补充生活英语。
 - 口语：增加主动输出。
+
+【英语数据分析计划】
+进入项目目录：4-cnbc-makeit-corpus
+```
+pip install -r requirements.txt
+pip install -e ".[test]"
+
+python -m pytest -q
+
+python -m cnbc_corpus.cli analyze
+python -m cnbc_corpus.cli export
+```
