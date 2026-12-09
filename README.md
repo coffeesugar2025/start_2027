@@ -24,3 +24,5 @@ python -m pytest -q
 python -m cnbc_corpus.cli analyze
 python -m cnbc_corpus.cli export
 ```
+## 20261209
+熟悉agent整体知识体系；
