@@ -26,3 +26,8 @@ python -m cnbc_corpus.cli export
 ```
 ## 20261209
 熟悉agent整体知识体系；
+
+## 20261210
+熟悉agent整体知识体系；
+- deepseek 版本
+- chatgpt版本
