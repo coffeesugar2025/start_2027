@@ -12,12 +12,14 @@ from .api.frontier import router as frontier_router
 from .api.infra import router as infra_router
 from .api.routes import router
 from .config import get_settings
+from .memory.mysql_checkpoint import get_mysql_checkpointer
 from .rag.pipeline import get_rag_pipeline
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    get_rag_pipeline().ingest()
+    get_rag_pipeline().ingest(),
+    get_mysql_checkpointer
     yield
 
 

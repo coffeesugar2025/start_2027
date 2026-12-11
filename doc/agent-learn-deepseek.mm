@@ -3,7 +3,7 @@
 <bookmarks/>
 <node TEXT="agent-learn-deepseek" LOCALIZED_STYLE_REF="AutomaticLayout.level.root" FOLDED="false" ID="Freemind_Link_1513112588" CREATED="1153430895318" MODIFIED="1796785189117">
 <hook NAME="accessories/plugins/AutomaticLayout.properties" VALUE="ALL"/>
-<hook NAME="MapStyle" background="#ffffffff">
+<hook NAME="MapStyle" background="#ffffffff" zoom="1.1">
     <properties show_icon_for_attributes="true" edgeColorConfiguration="#808080ff,#ff0000ff,#0000ffff,#00ff00ff,#ff00ffff,#00ffffff,#7c0000ff,#00007cff,#007c00ff,#7c007cff,#007c7cff,#7c7c00ff" auto_compact_layout="true" show_tags="UNDER_NODES" show_note_icons="true" associatedTemplateLocation="template:/light_super_hero_template.mm" fit_to_viewport="false" show_icons="BESIDE_NODES" showTagCategories="false"/>
     <tags category_separator="::"/>
 
@@ -202,7 +202,7 @@
 <node TEXT="8，总结" ID="ID_325529746" CREATED="1796880482626" MODIFIED="1796880496824"/>
 </node>
 </node>
-<node TEXT="1.4,workflow-graph-state" ID="ID_1534575333" CREATED="1796801045986" MODIFIED="1796801070894">
+<node TEXT="1.4,workflow-graph-state" FOLDED="true" ID="ID_1534575333" CREATED="1796801045986" MODIFIED="1796801070894">
 <node TEXT="" ID="ID_267633274" CREATED="1796878175457" MODIFIED="1796878175457">
 <hook NAME="FirstGroupNode"/>
 </node>
@@ -228,7 +228,9 @@
 <node TEXT="node" ID="ID_787354962" CREATED="1796973649003" MODIFIED="1796973654741"/>
 <node TEXT="edge" ID="ID_714383079" CREATED="1796973656020" MODIFIED="1796973660836"/>
 </node>
-<node TEXT="3，条件边和循环：agent的控制流全在里面" ID="ID_887636741" CREATED="1796877990992" MODIFIED="1796878014876"/>
+<node TEXT="3，条件边和循环：agent的控制流全在里面" ID="ID_887636741" CREATED="1796877990992" MODIFIED="1796878014876">
+<node TEXT="1）条件边：add_conditional_edges(源节点，路由函数，映射)" ID="ID_1605715888" CREATED="1796973743301" MODIFIED="1796973798428"/>
+</node>
 <node TEXT="4，reducer：同一个字段被多个节点写" ID="ID_1071722856" CREATED="1796878020945" MODIFIED="1796878053965"/>
 <node TEXT="5，Commander：让节点决定去哪" ID="ID_1964608229" CREATED="1796878060272" MODIFIED="1796878084702"/>
 <node TEXT="6，send：map-reduce式并行" ID="ID_1936799121" CREATED="1796878099515" MODIFIED="1796878120452"/>

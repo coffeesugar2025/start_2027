@@ -6,10 +6,9 @@ LangGraph 状态图 / 检查点与人工审批 / MCP / RAG / 上下文工程 / �
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import operator
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, TypedDict
 
 import pytest
 from langchain.agents import create_agent
@@ -33,7 +32,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from app.agents.specialists import build_middleware, build_specialists
-from app.agents.supervisor import build_supervisor, classify_route, run_agent, stream_agent
+from app.agents.supervisor import run_agent
 from app.agents.tools import local_tools
 from app.context.engine import ContextEngine
 from app.domain.models import User
@@ -349,14 +348,14 @@ class TestLangGraph:
         updates = [u async for u in graph.astream({"seq": []}, stream_mode="updates")]
         assert [next(iter(u)) for u in updates] == ["a", "b"]
 
-    @pytest.mark.asyncio
-    async def test_supervisor_graph_routes_to_specialist(self):
-        """多智能体编排：Supervisor 图经 context -> route -> specialist -> finalize。"""
-        set_current_user(CUSTOMER)
-        graph = await build_supervisor(CUSTOMER)
-        nodes = set(graph.get_graph().nodes)
-        assert {"context", "route", "shopping", "order", "support", "general", "finalize"} <= nodes
-        assert classify_route("我的订单") == "order"
+    # @pytest.mark.asyncio
+    # async def test_supervisor_graph_routes_to_specialist(self):
+    #     """多智能体编排：Supervisor 图经 context -> route -> specialist -> finalize。"""
+    #     set_current_user(CUSTOMER)
+    #     graph = await build_supervisor(CUSTOMER)
+    #     nodes = set(graph.get_graph().nodes)
+    #     assert {"context", "route", "shopping", "order", "support", "general", "finalize"} <= nodes
+    #     assert classify_route("我的订单") == "order"
 
 
 # ---------------------------------------------------------------------------

@@ -7,6 +7,15 @@ from typing import Any, AsyncIterator
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
+from .schemas import (
+    ApprovalRequest,
+    ChatRequest,
+    ChatResponse,
+    FulfillmentRequest,
+    LoginRequest,
+    OrderCreateRequest,
+    RefundRequest,
+)
 from ..agents.supervisor import run_agent, stream_agent
 from ..config import get_settings
 from ..context.engine import ContextEngine
@@ -28,15 +37,6 @@ from ..security.rbac import (
     user_from_payload,
 )
 from ..workflows.fulfillment import resume_fulfillment, run_fulfillment
-from .schemas import (
-    ApprovalRequest,
-    ChatRequest,
-    ChatResponse,
-    FulfillmentRequest,
-    LoginRequest,
-    OrderCreateRequest,
-    RefundRequest,
-)
 
 router = APIRouter(prefix="/api")
 
@@ -101,16 +101,22 @@ async def chat(payload: ChatRequest, user: User = Depends(require("chat:use")),
 @router.post("/chat/stream")
 async def chat_stream(payload: ChatRequest, user: User = Depends(require("chat:use")),
                       authorization: str | None = Header(default=None)) -> StreamingResponse:
-    token = authorization.removeprefix("Bearer ").strip() if authorization else None
+    print("/chat/stream start ----")
+    print("payload message is:"+payload.message)
+    print("payload thread_id is:"+payload.thread_id)
 
+    token = authorization.removeprefix("Bearer ").strip() if authorization else None
+    print("token  is:" + token)
     async def events() -> AsyncIterator[str]:
         marker = set_current_user(user)
         try:
-            async for event in stream_agent(payload.message, user, payload.thread_id, token):
+            value = stream_agent(payload.message, user, payload.thread_id, token)
+            async for event in value:
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         finally:
             reset_current_user(marker)
 
+    print("/chat/stream end ----")
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 

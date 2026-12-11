@@ -6,18 +6,18 @@ import uuid
 from typing import Annotated, Any, AsyncIterator, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
-from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.mysql.aio import AIOMySQLSaver
 from langgraph.graph import END, START, StateGraph
 
+from .specialists import build_specialists
+from .tools import local_tools
 from ..context.engine import ContextEngine
 from ..domain.models import User
 from ..llm.factory import RuleBasedChatModel
-from ..mcp.tools import ALL_TOOL_FUNCTIONS
+from ..memory.mysql_checkpoint import get_mysql_checkpointer
 from ..observability.tracer import current_trace_id, get_tracer
 from ..rag.pipeline import get_rag_pipeline
 from ..security.rbac import filter_tools
-from .specialists import build_specialists
-from .tools import local_tools
 
 PERSONA = (
     "你是电商平台的智能客服编排器。必须只依据工具返回与知识库事实回答，不得虚构订单或商品。"
@@ -85,7 +85,8 @@ def get_conversation_store() -> ConversationStore:
     return _conversation_store
 
 
-async def build_supervisor(user: User, token: str | None = None) -> Any:
+async def build_supervisor(user: User, checkpointer: AIOMySQLSaver, token: str | None = None) -> Any:
+    print("build_supervisor start ----")
     specialists = await build_specialists(user, token)
     engine = ContextEngine()
     tracer = get_tracer()
@@ -147,7 +148,9 @@ async def build_supervisor(user: User, token: str | None = None) -> Any:
     for name in specialists:
         builder.add_edge(name, "finalize")
     builder.add_edge("finalize", END)
-    return builder.compile(checkpointer=InMemorySaver())
+    any = builder.compile(checkpointer=checkpointer)
+    print("build_supervisor end ----")
+    return any
 
 
 def _input_state(user_input: str, user: User, trace_id: str) -> dict[str, Any]:
@@ -165,7 +168,8 @@ async def run_agent(user_input: str, user: User, thread_id: str = "default",
                     token: str | None = None) -> dict[str, Any]:
     import time
     started = time.perf_counter()
-    graph = await build_supervisor(user, token)
+    checkpointer = await get_mysql_checkpointer()
+    graph = await build_supervisor(user, checkpointer, token)
     config = {"configurable": {"thread_id": f"{thread_id}-{uuid.uuid4().hex[:8]}"}}
     result = await graph.ainvoke(_input_state(user_input, user, thread_id), config)
     answer = result.get("final_answer", "")
@@ -194,7 +198,9 @@ async def run_agent(user_input: str, user: User, thread_id: str = "default",
 async def stream_agent(user_input: str, user: User, thread_id: str = "default",
                        token: str | None = None) -> AsyncIterator[dict[str, Any]]:
     """SSE-friendly event stream: node transitions, tool calls, then answer tokens."""
-    graph = await build_supervisor(user, token)
+    print("stream_agent start ----")
+    checkpointer = await get_mysql_checkpointer()
+    graph = await build_supervisor(user, checkpointer, token)
     config = {"configurable": {"thread_id": f"{thread_id}-{uuid.uuid4().hex[:8]}"}}
     async for update in graph.astream(_input_state(user_input, user, thread_id),
                                       config=config, stream_mode="updates"):
@@ -221,3 +227,4 @@ async def stream_agent(user_input: str, user: User, thread_id: str = "default",
     answer = (state.values or {}).get("final_answer", "")
     if answer:
         get_conversation_store().append(thread_id, user_input, answer)
+    print("stream_agent end ----")
