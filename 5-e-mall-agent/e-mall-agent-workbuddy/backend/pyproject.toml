@@ -5,6 +5,7 @@ description = "LangChain 1.5 powered e-commerce multi-agent backend"
 requires-python = ">=3.11"
 dependencies = [
   "langgraph-checkpoint-mysql[asyncmy]",
+  "pymysql>=1.0,<1.2",
   "langchain==1.5.2",
   "langgraph==1.2.23",
   "langchain-mcp-adapters>=0.1.0",
