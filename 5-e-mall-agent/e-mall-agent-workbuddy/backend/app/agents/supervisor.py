@@ -39,6 +39,7 @@ class SupervisorState(TypedDict, total=False):
 
 def classify_route(text: str) -> str:
     """Deterministic intent router; swap for an LLM router in production."""
+    print("classify_route start -----------------")
     t = (text or "").lower()
     tool = RuleBasedChatModel.pick_tool(t)
     if tool in ("search_products", "get_product", "check_inventory"):
@@ -170,29 +171,29 @@ async def run_agent(user_input: str, user: User, thread_id: str = "default",
     started = time.perf_counter()
     async with get_mysql_checkpointer() as checkpointer:
         graph = await build_supervisor(user, checkpointer, token)
-    config = {"configurable": {"thread_id": f"{thread_id}-{uuid.uuid4().hex[:8]}"}}
-    result = await graph.ainvoke(_input_state(user_input, user, thread_id), config)
-    answer = result.get("final_answer", "")
-    get_conversation_store().append(thread_id, user_input, answer)
-    route = result.get("route", "general")
-    try:
-        from ..api.capabilities import get_metrics
-        get_metrics().record_agent_run(
-            route=route, ok=bool(answer),
-            latency_ms=(time.perf_counter() - started) * 1000,
-            tokens=len(answer),
-            tools_used=[m.name for m in result.get("messages", [])
-                        if isinstance(m, ToolMessage) and m.name],
-        )
-    except Exception:
-        pass
-    return {
-        "answer": answer,
-        "route": route,
-        "trace_id": thread_id,
-        "context": result.get("context_snapshot", {}),
-        "messages": result.get("messages", []),
-    }
+        config = {"configurable": {"thread_id": f"{thread_id}-{uuid.uuid4().hex[:8]}"}}
+        result = await graph.ainvoke(_input_state(user_input, user, thread_id), config)
+        answer = result.get("final_answer", "")
+        get_conversation_store().append(thread_id, user_input, answer)
+        route = result.get("route", "general")
+        try:
+            from ..api.capabilities import get_metrics
+            get_metrics().record_agent_run(
+                route=route, ok=bool(answer),
+                latency_ms=(time.perf_counter() - started) * 1000,
+                tokens=len(answer),
+                tools_used=[m.name for m in result.get("messages", [])
+                            if isinstance(m, ToolMessage) and m.name],
+            )
+        except Exception:
+            pass
+        return {
+            "answer": answer,
+            "route": route,
+            "trace_id": thread_id,
+            "context": result.get("context_snapshot", {}),
+            "messages": result.get("messages", []),
+        }
 
 
 async def stream_agent(user_input: str, user: User, thread_id: str = "default",

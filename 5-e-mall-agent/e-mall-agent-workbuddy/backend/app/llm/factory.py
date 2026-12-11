@@ -39,6 +39,8 @@ class RuleBasedChatModel(BaseChatModel):
     @staticmethod
     def pick_tool(text: str) -> str | None:
         text = (text or "").lower()
+        print("pick_tool start --------------------")
+        print("text:"+text)
         has_order_id = bool(re.search(r"o\d{3,5}", text))
         if any(k in text for k in ("退款", "退货", "售后", "投诉", "换货")):
             return "initiate_refund" if has_order_id else "rag_search"
