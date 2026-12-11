@@ -168,8 +168,8 @@ async def run_agent(user_input: str, user: User, thread_id: str = "default",
                     token: str | None = None) -> dict[str, Any]:
     import time
     started = time.perf_counter()
-    checkpointer = await get_mysql_checkpointer()
-    graph = await build_supervisor(user, checkpointer, token)
+    async with get_mysql_checkpointer() as checkpointer:
+        graph = await build_supervisor(user, checkpointer, token)
     config = {"configurable": {"thread_id": f"{thread_id}-{uuid.uuid4().hex[:8]}"}}
     result = await graph.ainvoke(_input_state(user_input, user, thread_id), config)
     answer = result.get("final_answer", "")
@@ -199,32 +199,33 @@ async def stream_agent(user_input: str, user: User, thread_id: str = "default",
                        token: str | None = None) -> AsyncIterator[dict[str, Any]]:
     """SSE-friendly event stream: node transitions, tool calls, then answer tokens."""
     print("stream_agent start ----")
-    checkpointer = await get_mysql_checkpointer()
-    graph = await build_supervisor(user, checkpointer, token)
-    config = {"configurable": {"thread_id": f"{thread_id}-{uuid.uuid4().hex[:8]}"}}
-    async for update in graph.astream(_input_state(user_input, user, thread_id),
-                                      config=config, stream_mode="updates"):
-        for node, payload in update.items():
-            yield {"event": "node", "node": node}
-            if not isinstance(payload, dict):
-                continue
-            if "context_snapshot" in payload:
-                yield {"event": "context", "data": payload["context_snapshot"]}
-            if "route" in payload:
-                yield {"event": "route", "data": payload["route"]}
-            for message in payload.get("messages", []):
-                if isinstance(message, ToolMessage):
-                    yield {"event": "tool", "data": {"name": message.name,
-                                                     "content": str(message.content)[:600]}}
-            if "final_answer" in payload:
-                answer = payload["final_answer"]
-                for i in range(0, len(answer), 12):
-                    yield {"event": "token", "data": answer[i:i + 12]}
-                yield {"event": "done", "data": answer}
+    # checkpointer =  get_mysql_checkpointer()
+    async with get_mysql_checkpointer() as checkpointer:
+        graph = await build_supervisor(user, checkpointer, token)
+        config = {"configurable": {"thread_id": f"{thread_id}-{uuid.uuid4().hex[:8]}"}}
+        async for update in graph.astream(_input_state(user_input, user, thread_id),
+                                          config=config, stream_mode="updates"):
+            for node, payload in update.items():
+                yield {"event": "node", "node": node}
+                if not isinstance(payload, dict):
+                    continue
+                if "context_snapshot" in payload:
+                    yield {"event": "context", "data": payload["context_snapshot"]}
+                if "route" in payload:
+                    yield {"event": "route", "data": payload["route"]}
+                for message in payload.get("messages", []):
+                    if isinstance(message, ToolMessage):
+                        yield {"event": "tool", "data": {"name": message.name,
+                                                         "content": str(message.content)[:600]}}
+                if "final_answer" in payload:
+                    answer = payload["final_answer"]
+                    for i in range(0, len(answer), 12):
+                        yield {"event": "token", "data": answer[i:i + 12]}
+                    yield {"event": "done", "data": answer}
 
-    # final_answer may be absent from partial stream updates depending on graph version
-    state = await graph.aget_state(config)
-    answer = (state.values or {}).get("final_answer", "")
-    if answer:
-        get_conversation_store().append(thread_id, user_input, answer)
-    print("stream_agent end ----")
+        # final_answer may be absent from partial stream updates depending on graph version
+        state = await graph.aget_state(config)
+        answer = (state.values or {}).get("final_answer", "")
+        if answer:
+            get_conversation_store().append(thread_id, user_input, answer)
+        print("stream_agent end ----")
