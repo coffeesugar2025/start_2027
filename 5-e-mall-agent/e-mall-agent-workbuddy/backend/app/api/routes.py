@@ -106,7 +106,7 @@ async def chat_stream(payload: ChatRequest, user: User = Depends(require("chat:u
     print("payload thread_id is:"+payload.thread_id)
 
     token = authorization.removeprefix("Bearer ").strip() if authorization else None
-    print("token  is:" + token)
+    #print("token  is:" + token)
     async def events() -> AsyncIterator[str]:
         marker = set_current_user(user)
         try:

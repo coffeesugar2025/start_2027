@@ -12,9 +12,9 @@ import json
 from typing import Any
 from urllib.parse import urlparse
 
+from .settings import InfraSettings
 from ..domain.models import Order, OrderItem, Product, User, utcnow
 from ..domain.repository import InMemoryRepository
-from .settings import InfraSettings
 
 SCHEMA_SQL = """
 -- 电商基础表结构（MySQL 8.0+）

@@ -11,7 +11,7 @@ import ast
 import builtins
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping
+from typing import Any, Mapping
 
 from .policy import SandboxPolicy, SandboxViolation
 

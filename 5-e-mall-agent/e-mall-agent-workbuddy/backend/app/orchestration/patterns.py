@@ -5,7 +5,6 @@ worker / evaluator 均可注入，全部确定性可断言，不依赖真实模�
 """
 from __future__ import annotations
 
-import asyncio
 import inspect
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor

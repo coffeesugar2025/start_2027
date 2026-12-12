@@ -11,9 +11,9 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
+from .routes import require
 from ..domain.models import User
 from ..infra import InfraHealth, LLMGateway, RabbitMQEventBus, RedisCache
-from .routes import require
 
 router = APIRouter(prefix="/api/infra")
 

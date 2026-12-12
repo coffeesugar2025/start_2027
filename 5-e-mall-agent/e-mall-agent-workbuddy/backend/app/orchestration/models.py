@@ -1,7 +1,7 @@
 """编排模式中传递的结构化数据模型。"""
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, field_validator
 
 
 class SubTask(BaseModel):

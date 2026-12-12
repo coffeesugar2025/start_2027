@@ -11,8 +11,8 @@ from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
-from ..llm.factory import RuleBasedChatModel
 from .settings import InfraSettings
+from ..llm.factory import RuleBasedChatModel
 
 _DISPLAY_NAMES = {
     "offline": "离线规则模型",

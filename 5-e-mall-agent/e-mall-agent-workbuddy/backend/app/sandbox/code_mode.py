@@ -6,7 +6,7 @@ The generated snippet receives a module-like ``tools`` object (see
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
 from .executor import CodeSandbox, ExecutionResult

@@ -4,8 +4,8 @@ from __future__ import annotations
 import itertools
 import threading
 
-from ..rag.embeddings import tokenize
 from .models import Order, OrderItem, Product, User, utcnow
+from ..rag.embeddings import tokenize
 
 
 class InMemoryRepository:

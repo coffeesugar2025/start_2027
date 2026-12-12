@@ -5,8 +5,8 @@ from typing import Any
 
 from langchain_core.vectorstores import InMemoryVectorStore
 
-from ..config import get_settings
 from .embeddings import HashEmbeddings, tokenize
+from ..config import get_settings
 
 SEED_DOCS: list[dict[str, str]] = [
     {"source": "售后政策", "category": "policy", "content":

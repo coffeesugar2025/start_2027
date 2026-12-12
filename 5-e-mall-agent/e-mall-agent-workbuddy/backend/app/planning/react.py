@@ -9,7 +9,6 @@ from __future__ import annotations
 import uuid
 from typing import Any, TypedDict
 
-from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 

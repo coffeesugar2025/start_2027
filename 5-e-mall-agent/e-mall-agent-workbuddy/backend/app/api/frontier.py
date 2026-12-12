@@ -10,15 +10,24 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from ..agents.tool_retriever import ToolRetriever
+from .routes import require
+from .schemas import (
+    ACLRetrieveRequest, A2ADelegateRequest, AdvancedRAGRequest, AttributionRequest,
+    ExtractionRequest, FeatureFlagRequest, GuardRequest, JudgeRequest,
+    ModelSelectRequest, OrchestrationRequest, PromptRenderRequest,
+    PromptRequest, PromptTemplateRequest, QueryRewriteRequest, RagasRequest,
+    ReasoningRequest, StructuredRequest, TokenizeRequest, ToolGuardRequest,
+    ToolRetrieveRequest, TrajectoryRequest, ExperimentRequest, HealthCheckRequest,
+)
 from ..a2a.delegate import LocalTaskDelegator
 from ..a2a.models import AgentCard, AgentCapabilities, AgentSkill
 from ..a2a.registry import AgentCardRegistry
+from ..agents.tool_retriever import ToolRetriever
 from ..domain.models import User
 from ..eval.attribution import FeedbackLoop
 from ..eval.experiment import Experiment, ExperimentReport, significance_test
 from ..eval.judge import JudgeConfig, LLMJudgeScorer, default_judge, judge_consistency
-from ..eval.trajectory import TrajectoryScorer, with_trajectory
+from ..eval.trajectory import TrajectoryScorer
 from ..llm.benchmark import ModelProfile, ModelRequirements, select_model
 from ..llm.reasoning import ReasoningConfig, build_reasoning_model_kwargs, is_reasoning_model
 from ..llm.structured import extract_json, validate_structured
@@ -34,19 +43,9 @@ from ..rag.query import (HyDEGenerator, MultiQueryGenerator, QueryDecomposer,
 from ..rag.ragas_metrics import evaluate_rag
 from ..reflection.loop import ReflexionLoop
 from ..reliability.flags import FeatureFlag
-from ..reliability.secrets import SecretRing
 from ..security.injection import InjectionScanner, isolate_untrusted, least_privilege_system_prompt
 from ..security.moderation import check_output, detect_jailbreak
 from ..security.tool_guard import ToolGuard
-from .routes import require
-from .schemas import (
-    ACLRetrieveRequest, A2ADelegateRequest, AdvancedRAGRequest, AttributionRequest,
-    ExtractionRequest, FeatureFlagRequest, GuardRequest, JudgeRequest,
-    ModelSelectRequest, OrchestrationRequest, PromptRenderRequest,
-    PromptRequest, PromptTemplateRequest, QueryRewriteRequest, RagasRequest,
-    ReasoningRequest, StructuredRequest, TokenizeRequest, ToolGuardRequest,
-    ToolRetrieveRequest, TrajectoryRequest, ExperimentRequest, HealthCheckRequest,
-)
 
 router = APIRouter(prefix="/api/frontier")
 
@@ -184,7 +183,7 @@ async def reflection_run(payload: PromptRequest,
 async def orchestration_run(payload: OrchestrationRequest,
                             user: User = Depends(require("chat:use"))) -> dict[str, Any]:
     """LangGraph 官方编排模式执行（parallel/orchestrator-workers 等）。"""
-    from ..orchestration.factory import (EVALUATOR_OPTIMIZER, ORCHESTRATOR_WORKERS,
+    from ..orchestration.factory import (ORCHESTRATOR_WORKERS,
                                          PARALLELIZATION, PROMPT_CHAINING, ROUTING)
 
     if payload.pattern not in ALL_PATTERNS:

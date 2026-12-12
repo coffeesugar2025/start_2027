@@ -5,9 +5,9 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from ..domain.models import utcnow
 from .episodic import _expiry_from_ttl, _is_expired
 from .store import user_namespace, MemoryStore
+from ..domain.models import utcnow
 
 
 @dataclass

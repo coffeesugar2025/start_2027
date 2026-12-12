@@ -26,7 +26,6 @@ from app.rag.hybrid import (
 from app.rag.ingest import Chunk, Chunker, Document, parse_json, parse_markdown, parse_text
 from app.rag.text2sql import Text2Cypher, Text2SQL
 
-
 DOCS = [
     {"id": "a", "content": "七天无理由退货：签收后7天内可退货，退款1-3个工作日原路退回。",
      "metadata": {"source": "售后政策", "category": "policy"}},

@@ -11,17 +11,6 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from ..domain.models import User
-from ..eval import CaseDataset, EvalReport, Evaluator, GoldenCase, RegressionGate
-from ..memory import InMemoryMemoryStore, MemoryManager
-from ..observability.metrics import MetricsCollector
-from ..planning import create_planning_graph
-from ..rag.citation import CitationValidator, GroundednessScorer
-from ..rag.graphrag import GraphRAGRetriever
-from ..rag.hybrid import HybridRetriever
-from ..rag.pipeline import SEED_DOCS
-from ..rag.text2sql import Text2Cypher, Text2SQL, create_demo_db
-from ..sandbox import CodeModeRunner, CodeSandbox
 from .routes import require
 from .schemas import (
     CitationRequest,
@@ -33,6 +22,17 @@ from .schemas import (
     SandboxRequest,
     Text2SQLRequest,
 )
+from ..domain.models import User
+from ..eval import CaseDataset, EvalReport, Evaluator, GoldenCase, RegressionGate
+from ..memory import InMemoryMemoryStore, MemoryManager
+from ..observability.metrics import MetricsCollector
+from ..planning import create_planning_graph
+from ..rag.citation import CitationValidator, GroundednessScorer
+from ..rag.graphrag import GraphRAGRetriever
+from ..rag.hybrid import HybridRetriever
+from ..rag.pipeline import SEED_DOCS
+from ..rag.text2sql import Text2Cypher, Text2SQL, create_demo_db
+from ..sandbox import CodeModeRunner, CodeSandbox
 
 router = APIRouter(prefix="/api/capabilities")
 

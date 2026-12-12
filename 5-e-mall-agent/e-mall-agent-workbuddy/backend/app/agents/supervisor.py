@@ -9,32 +9,13 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from langgraph.checkpoint.mysql.aio import AIOMySQLSaver
 from langgraph.graph import END, START, StateGraph
 
+from .agent_model import SupervisorState
 from .specialists import build_specialists
-from .tools import local_tools
 from ..context.engine import ContextEngine
 from ..domain.models import User
 from ..llm.factory import RuleBasedChatModel
 from ..memory.mysql_checkpoint import get_mysql_checkpointer
-from ..observability.tracer import current_trace_id, get_tracer
-from ..rag.pipeline import get_rag_pipeline
-from ..security.rbac import filter_tools
-
-PERSONA = (
-    "你是电商平台的智能客服编排器。必须只依据工具返回与知识库事实回答，不得虚构订单或商品。"
-    "遇到权限不足时明确告知用户。回答使用简洁中文。"
-)
-
-
-class SupervisorState(TypedDict, total=False):
-    messages: Annotated[list[BaseMessage], operator.add]
-    history: list[BaseMessage]
-    user_input: str
-    user_id: str
-    role: str
-    route: str
-    trace_id: str
-    final_answer: str
-    context_snapshot: dict[str, Any]
+from ..observability.tracer import get_tracer, current_trace_id
 
 
 def classify_route(text: str) -> str:
@@ -92,21 +73,7 @@ async def build_supervisor(user: User, checkpointer: AIOMySQLSaver, token: str |
     engine = ContextEngine()
     tracer = get_tracer()
 
-    def context_node(state: SupervisorState) -> dict[str, Any]:
-        current_user = User(id=state["user_id"], name=user.name, role=state["role"])
-        docs = get_rag_pipeline().retrieve(state["user_input"])
-        catalog = filter_tools(local_tools(), current_user)
-        messages, snapshot = engine.build(
-            persona=PERSONA, user=current_user, retrieved_docs=docs,
-            tools=catalog, history=state.get("history", []), user_input=state["user_input"],
-        )
-        tracer.record(state["trace_id"], "context", "context_built", snapshot.as_dict())
-        return {"messages": messages, "context_snapshot": snapshot.as_dict()}
-
-    def route_node(state: SupervisorState) -> dict[str, Any]:
-        route = classify_route(state["user_input"])
-        tracer.record(state["trace_id"], "route", "intent", {"route": route})
-        return {"route": route}
+    builder = StateGraph(SupervisorState)
 
     def make_agent_node(name: str, agent: Any):
         async def node(state: SupervisorState) -> dict[str, Any]:
@@ -126,22 +93,12 @@ async def build_supervisor(user: User, checkpointer: AIOMySQLSaver, token: str |
         node.__name__ = name
         return node
 
-    def finalize_node(state: SupervisorState) -> dict[str, Any]:
-        answer = ""
-        for message in reversed(state.get("messages", [])):
-            if isinstance(message, AIMessage) and message.content and not message.tool_calls:
-                answer = str(message.content)
-                break
-        answer = answer or "已处理完成，但未能生成具体内容。"
-        tracer.record(state["trace_id"], "finalize", "answer", {"length": len(answer)})
-        return {"final_answer": answer}
-
-    builder = StateGraph(SupervisorState)
-    builder.add_node("context", context_node)
-    builder.add_node("route", route_node)
+    from app.agents.langgraph_node import ContextNode, RouteNode, FinalizeNode
+    builder.add_node("context", ContextNode(user, tracer, engine))
+    builder.add_node("route", RouteNode(tracer))
     for name, agent in specialists.items():
         builder.add_node(name, make_agent_node(name, agent))
-    builder.add_node("finalize", finalize_node)
+    builder.add_node("finalize", FinalizeNode(tracer))
     builder.add_edge(START, "context")
     builder.add_edge("context", "route")
     builder.add_conditional_edges("route", lambda s: s["route"],

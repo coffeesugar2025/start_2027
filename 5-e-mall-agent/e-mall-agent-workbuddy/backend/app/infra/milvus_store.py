@@ -12,8 +12,8 @@ from typing import Any
 from langchain_core.documents import Document
 from langchain_core.vectorstores import InMemoryVectorStore
 
-from ..rag.embeddings import HashEmbeddings
 from .settings import InfraSettings
+from ..rag.embeddings import HashEmbeddings
 
 _COLLECTION = "ecom_knowledge"
 _DIM = 128

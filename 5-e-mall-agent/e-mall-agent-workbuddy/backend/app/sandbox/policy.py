@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-
 DEFAULT_FORBIDDEN_IMPORTS: frozenset[str] = frozenset({
     "os", "sys", "subprocess", "socket", "shutil", "ctypes", "signal",
     "multiprocessing", "threading", "asyncio", "importlib", "builtins",

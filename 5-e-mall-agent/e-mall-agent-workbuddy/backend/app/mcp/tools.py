@@ -15,8 +15,6 @@ from ..security.rbac import (
     can_access_customer,
     get_current_user,
     has_permission,
-    require_customer_scope,
-    require_permission,
 )
 
 

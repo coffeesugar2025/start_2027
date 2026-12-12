@@ -2,14 +2,6 @@
 
 本文件只做重导出，原有 ``from app.rag.pipeline import RAGPipeline`` 等导入保持可用。
 """
-from .embeddings import HashEmbeddings, tokenize
-from .pipeline import (
-    RAGPipeline,
-    SEED_DOCS,
-    get_rag_pipeline,
-    reset_rag_pipeline,
-)
-
 from .citation import (
     AnswerWithCitations,
     Citation,
@@ -17,6 +9,7 @@ from .citation import (
     GroundednessReport,
     GroundednessScorer,
 )
+from .embeddings import HashEmbeddings, tokenize
 from .governance import AuditEntry, KnowledgeAudit, Version, VersionedStore
 from .graphrag import (
     Entity,
@@ -47,6 +40,12 @@ from .ingest import (
     parse_json,
     parse_markdown,
     parse_text,
+)
+from .pipeline import (
+    RAGPipeline,
+    SEED_DOCS,
+    get_rag_pipeline,
+    reset_rag_pipeline,
 )
 from .text2sql import (
     ALLOWED_TABLES,

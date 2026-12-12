@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ..domain.models import utcnow
 from .store import episodic_namespace, MemoryStore
+from ..domain.models import utcnow
 
 
 @dataclass

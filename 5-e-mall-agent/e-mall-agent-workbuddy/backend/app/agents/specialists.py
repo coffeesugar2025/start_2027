@@ -12,9 +12,9 @@ from langchain.agents.middleware import (
     wrap_tool_call,
 )
 
+from .tools import load_agent_tools
 from ..llm.factory import get_model
 from ..observability.tracer import current_trace_id, get_tracer
-from .tools import load_agent_tools
 
 PERSONAS: dict[str, str] = {
     "shopping": "你是商品导购专员。只用工具查询真实商品与库存，回答中列出商品 id、名称、价格和库存。不要编造商品。",

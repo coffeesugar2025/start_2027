@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from ..context.engine import estimate_tokens
 from .episodic import Episode, EpisodicMemory
 from .store import (
     WORKING_NAMESPACE,
@@ -15,6 +14,7 @@ from .store import (
 )
 from .user import UserMemory
 from .working import Turn, WorkingMemory
+from ..context.engine import estimate_tokens
 
 
 @dataclass

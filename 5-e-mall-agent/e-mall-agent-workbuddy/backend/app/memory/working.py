@@ -4,8 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..domain.models import utcnow
 from .store import WORKING_NAMESPACE, MemoryStore
+from ..domain.models import utcnow
 
 
 @dataclass

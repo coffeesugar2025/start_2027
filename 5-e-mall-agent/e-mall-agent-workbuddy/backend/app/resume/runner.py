@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Iterable
+from typing import Any, Callable, Iterable
 
 from .checkpoint import CheckpointStore, InMemoryCheckpointStore, TaskCheckpoint
 

@@ -1,8 +1,6 @@
 """Sandbox / Code Mode / Harness / checkpoint-resume 测试。"""
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from app.resume import (
