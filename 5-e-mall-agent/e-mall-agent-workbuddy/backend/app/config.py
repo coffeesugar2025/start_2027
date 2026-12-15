@@ -14,7 +14,7 @@ class Settings(BaseSettings):
 
     # LLM: "offline" uses a deterministic rule-based tool-calling model so the
     # whole system is runnable/testable without an API key. "openai" uses a real model.
-    llm_provider: str = "offline"
+    llm_provider: str = "deepseek"
     llm_model: str = "gpt-4o-mini"
     openai_api_key: str = ""
 
