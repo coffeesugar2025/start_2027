@@ -23,6 +23,7 @@ def classify_route(text: str) -> str:
     print("classify_route start -----------------")
     t = (text or "").lower()
     tool = RuleBasedChatModel.pick_tool(t)
+    print("tool is:" + tool)
     if tool in ("search_products", "get_product", "check_inventory"):
         return "shopping"
     if tool in ("create_order", "list_orders", "get_order"):
@@ -76,6 +77,8 @@ async def build_supervisor(user: User, checkpointer: AIOMySQLSaver, token: str |
     builder = StateGraph(SupervisorState)
 
     def make_agent_node(name: str, agent: Any):
+        print("make_agent_node start ----")
+
         async def node(state: SupervisorState) -> dict[str, Any]:
             marker = current_trace_id.set(state["trace_id"])
             tracer.record(state["trace_id"], name, "agent_start")
@@ -90,6 +93,8 @@ async def build_supervisor(user: User, checkpointer: AIOMySQLSaver, token: str |
             finally:
                 current_trace_id.reset(marker)
 
+        print("name:" + name)
+        print("make_agent_node end ----")
         node.__name__ = name
         return node
 

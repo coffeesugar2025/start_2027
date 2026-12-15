@@ -42,6 +42,7 @@ class RouteNode:
         print("route_node start -----------")
         from app.agents.supervisor import classify_route
         route = classify_route(state["user_input"])
+        print("route is :", route)
         self.tracer.record(state["trace_id"], "route", "intent", {"route": route})
         print("route_node end -----------")
         return {"route": route}
