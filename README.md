@@ -31,3 +31,6 @@ python -m cnbc_corpus.cli export
 熟悉agent整体知识体系；
 - deepseek 版本
 - chatgpt版本
+
+## 20261216
+基于workbuddy生成的代码，熟悉智能体技术栈；
