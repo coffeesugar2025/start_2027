@@ -34,3 +34,6 @@ python -m cnbc_corpus.cli export
 
 ## 20261216
 基于workbuddy生成的代码，熟悉智能体技术栈；
+
+## 20261217
+基于workbuddy生成的代码，熟悉智能体技术栈；
