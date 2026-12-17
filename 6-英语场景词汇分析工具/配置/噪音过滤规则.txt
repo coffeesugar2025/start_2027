@@ -1,0 +1,54 @@
+# 每行一个正则表达式（不区分大小写），命中该行/段落即丢弃
+# Cookie / 隐私声明
+cookie notice
+this notice explains how versant
+as explained more fully below
+^like many companies, we use cookies
+^in addition to cookies
+^we may use different types of cookies
+cookies, which are small text files
+versant privacy policy
+versant media llc
+strictly necessary
+information storage and access
+measurement and analytics
+ad selection and delivery
+interest-based advertising
+cookie settings
+browser controls
+connected device controls
+consequences of deactivation
+privacy@versantmedia
+chief privacy officer
+this notice may be revised
+these cookies and sdks
+^please note that if you turn cookies off
+^for inquiries about this cookies notice
+# 站内推广 / 课程广告 / 订阅引导
+^don'?t miss:
+^dont miss:
+want to .{0,90}cnbc'?s (new )?online course
+want to .{0,90}side hustle
+sign up today
+sign up for cnbc
+^plus, sign up for cnbc make it'?s newsletter
+^request to join our exclusive community
+^disclosure: cnbc owns
+offer valid .{0,60}terms apply
+^terms apply
+use coupon code
+black friday starts now
+^get \d+% off
+^earn more and get ahead
+^want to be your own boss
+^want to give your kids
+^want to earn some extra money
+^take cnbc'?s (new )?online course
+^find step-by-step guidance
+^learn step-by-step
+# 分页 / 版权 / 空壳
+^page \d+ of \d+$
+^all rights reserved
+^copyright
+^advertisement$
+^sponsored content$

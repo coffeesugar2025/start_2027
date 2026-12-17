@@ -1,0 +1,120 @@
+{
+  "settings": {
+    "min_score": 0.35,
+    "fallback": "其他场景"
+  },
+  "scenes": [
+    {
+      "name": "金钱与家庭沟通",
+      "description": "婚礼开销、父母资助、谈钱禁忌、家庭财务责任",
+      "weight": 1.0,
+      "keywords": ["money", "wedding", "parent", "contribution", "taboo", "financial", "budget", "saving", "debt", "cost", "expensive", "afford", "conversation", "awkward", "chip", "guest", "family", "expense", "talk", "silence"],
+      "phrases": ["money talk", "guest list", "common goal"]
+    },
+    {
+      "name": "亲密关系与沟通",
+      "description": "伴侣重聚时刻、道歉方式、关系修复",
+      "weight": 1.0,
+      "keywords": ["couple", "relationship", "partner", "wife", "husband", "apology", "apologize", "reentry", "marriage", "bond", "connect", "communication", "resentment", "forgiveness", "remorse", "conflict", "attuned", "therapist", "psychologist", "emotion"],
+      "phrases": ["safe landing", "time apart", "stay in"]
+    },
+    {
+      "name": "求职面试与招聘",
+      "description": "面试、内推、被放鸽子、招聘流程",
+      "weight": 1.0,
+      "keywords": ["interview", "recruiter", "candidate", "hiring", "resume", "referral", "ghost", "ghosted", "employer", "application", "network", "coffee", "chat", "job", "recruiting", "debrief", "etiquette", "hire", "candidate", "foot"],
+      "phrases": ["coffee chat", "job hunt", "tell me", "hiring process"]
+    },
+    {
+      "name": "职场代际与员工福利",
+      "description": "Gen Z、福利偏好、退休金、心理健康假",
+      "weight": 1.0,
+      "keywords": ["gen", "generation", "boomer", "millennial", "benefit", "employer", "mentorship", "mentor", "retirement", "pension", "flexible", "insurance", "workforce", "labor", "survey", "healthcare", "meal", "snack", "management", "manager", "workplace", "hour"],
+      "phrases": ["mental health day", "free food", "free meal", "401"]
+    },
+    {
+      "name": "副业与创业",
+      "description": "副业、初创、营收、品牌、融资、估值",
+      "weight": 1.0,
+      "keywords": ["hustle", "startup", "founder", "revenue", "profit", "business", "entrepreneur", "funding", "brand", "customer", "valuation", "seed", "launch", "sell", "seller", "product", "shopify", "store", "growth", "bootstrap", "margin", "employee", "company", "investor", "equity", "side"],
+      "phrases": ["side hustle", "full time", "shark tank", "seed round"]
+    },
+    {
+      "name": "投资理财与市场",
+      "description": "指数基金、巴菲特、净资产、税务规划",
+      "weight": 1.0,
+      "keywords": ["investor", "invest", "index", "fund", "portfolio", "buffett", "stock", "share", "market", "wealth", "net", "worth", "tax", "deduction", "bracket", "saving", "advisor", "fee", "return", "billionaire", "estate", "financial", "price"],
+      "phrases": ["index fund", "net worth", "tax bill", "standard deduction"]
+    },
+    {
+      "name": "加密资产与监管",
+      "description": "加密货币、SEC/CFTC、CLARITY 法案、投资者保护",
+      "weight": 1.2,
+      "keywords": ["crypto", "cryptocurrency", "bitcoin", "sec", "cftc", "tokenized", "regulation", "regulator", "digital", "asset", "congress", "legislation", "clarity", "democrat", "disclosure", "derivative", "trading", "yield", "protection"],
+      "phrases": ["digital asset", "investor protection", "crypto product"]
+    },
+    {
+      "name": "健康与可穿戴设备",
+      "description": "智能手表、健康追踪、医患沟通、数据焦虑",
+      "weight": 1.0,
+      "keywords": ["wearable", "doctor", "physician", "patient", "health", "sleep", "heart", "tracker", "watch", "medical", "anxiety", "data", "alert", "metric", "clinical", "fall", "risk", "device", "monitor", "score", "clinic", "atrial"],
+      "phrases": ["health tracker", "sleep score", "blood sugar", "health anxiety"]
+    },
+    {
+      "name": "消费与耐用品质量",
+      "description": "产品可靠性、维修权、计划性淘汰",
+      "weight": 1.0,
+      "keywords": ["durable", "reliability", "reliable", "repair", "product", "appliance", "television", "obsolescence", "consumer", "quality", "warranty", "manufacturer", "component", "longevity", "inflation", "tariff", "price", "fix", "tool", "part"],
+      "phrases": ["right to repair", "planned obsolescence", "durable good"]
+    },
+    {
+      "name": "食品饮料与营养",
+      "description": "零糖、代糖、电解质饮料、零食品牌",
+      "weight": 1.0,
+      "keywords": ["sugar", "soda", "beverage", "hydration", "electrolyte", "allulose", "snack", "pickle", "nutrition", "sweetener", "calorie", "food", "drink", "yogurt", "label", "fda", "diabetes", "flavor", "brand", "grocery", "poppi", "zero"],
+      "phrases": ["zero sugar", "sports drink", "blood sugar", "hydrate"]
+    },
+    {
+      "name": "奖金税务与意外之财",
+      "description": "真人秀奖金、税负、清偿债务",
+      "weight": 1.0,
+      "keywords": ["prize", "winner", "winning", "game", "show", "contestant", "tax", "income", "debt", "wedding", "saving", "cushion", "ironworker", "bracket", "cash", "paycheck", "deduction", "liability"],
+      "phrases": ["game show", "prize money", "tax bill", "uncle sam"]
+    },
+    {
+      "name": "公益慈善与社会支持",
+      "description": "非营利组织、捐赠、家暴幸存者经济独立",
+      "weight": 1.0,
+      "keywords": ["nonprofit", "donation", "donate", "survivor", "festival", "grant", "philanthropy", "charity", "abuse", "violence", "cash", "program", "advocacy", "community", "founder", "million", "proceed"],
+      "phrases": ["gender based", "cash program", "break even"]
+    },
+    {
+      "name": "企业组织与领导力",
+      "description": "CEO 更替、扁平化管理、组织架构",
+      "weight": 1.0,
+      "keywords": ["ceo", "nvidia", "huang", "management", "hierarchy", "flat", "leader", "leadership", "direct", "report", "executive", "structure", "orchestrator", "coordinate", "decision", "interim", "resign", "board", "strategy", "organizational"],
+      "phrases": ["direct report", "flat structure", "chief financial"]
+    },
+    {
+      "name": "蓝领与特殊职业",
+      "description": "锁匠、军属创业、随军搬迁与就业",
+      "weight": 1.0,
+      "keywords": ["locksmith", "military", "spouse", "deploy", "relocation", "base", "army", "training", "license", "tool", "client", "van", "job", "unemployment", "entrepreneur", "sba", "loan", "caregiver"],
+      "phrases": ["military spouse", "active duty", "small business"]
+    },
+    {
+      "name": "决策心理与情绪",
+      "description": "最大化倾向、分析瘫痪、完美主义、焦虑",
+      "weight": 1.0,
+      "keywords": ["decision", "maximizer", "maximizing", "satisfice", "satisficing", "perfectionism", "paralysis", "anxiety", "regret", "cognitive", "therapy", "mindset", "flexibility", "distortion", "criteria", "choice", "research", "option", "analyse", "analyze", "worry"],
+      "phrases": ["analysis paralysis", "good enough", "worst case"]
+    },
+    {
+      "name": "订阅与日常理财习惯",
+      "description": "订阅审计、自动续费、省下的开支",
+      "weight": 1.1,
+      "keywords": ["subscription", "cancel", "audit", "charge", "recurring", "streaming", "monthly", "transaction", "spreadsheet", "statement", "discount", "renew", "expense", "service", "save", "bank", "credit", "card"],
+      "phrases": ["subscription audit", "credit card", "recurring charge"]
+    }
+  ]
+}

@@ -1,0 +1,949 @@
+﻿1
+00:00:00,520 --> 00:00:03,840
+People oftentimes think that
+where they are is kind of a
+
+
+2
+00:00:03,840 --> 00:00:05,760
+little bit of a limitation
+or a box.
+
+
+3
+00:00:05,800 --> 00:00:08,280
+Combo over salad with the
+sauce on the side.
+
+
+4
+00:00:08,280 --> 00:00:10,880
+But oftentimes if you go
+above and beyond and find
+
+
+5
+00:00:10,920 --> 00:00:13,200
+ways to do things that will
+help you,
+
+
+6
+00:00:13,240 --> 00:00:15,360
+it'll oftentimes also help
+the company.
+
+
+7
+00:00:15,360 --> 00:00:17,680
+The sort of nature of
+experimentation gives people
+
+
+8
+00:00:17,680 --> 00:00:19,920
+the freedom to grow their
+career in the direction they
+
+
+9
+00:00:19,920 --> 00:00:22,160
+want. My name is Nabeel
+Khan,
+
+
+10
+00:00:22,160 --> 00:00:24,120
+I'm 27 years old,
+and I went from making
+
+
+11
+00:00:24,160 --> 00:00:28,160
+$50,000 a year to over
+$430,000 in just five years
+
+
+12
+00:00:28,160 --> 00:00:29,280
+while I was at Amazon.
+
+
+13
+00:00:35,400 --> 00:00:38,200
+I started at Amazon as an
+operations manager,
+
+
+14
+00:00:38,200 --> 00:00:39,840
+managing a warehouse floor.
+
+
+15
+00:00:39,960 --> 00:00:42,800
+From there, I moved over to
+a project management role
+
+
+16
+00:00:42,800 --> 00:00:45,160
+and then formally
+transitioned to the Senior
+
+
+17
+00:00:45,200 --> 00:00:46,520
+Product Management title.
+
+
+18
+00:00:46,560 --> 00:00:48,800
+Over the course of the next
+1 to 2 years,
+
+
+19
+00:00:48,840 --> 00:00:52,040
+ended up being responsible
+for the roadmap for all of
+
+
+20
+00:00:52,040 --> 00:00:54,600
+the tools used to build
+almost all of Amazon's
+
+
+21
+00:00:54,600 --> 00:00:55,880
+warehouses around the world.
+
+
+22
+00:01:02,370 --> 00:01:04,650
+I realized I wanted to be an
+entrepreneur pretty early in
+
+
+23
+00:01:04,650 --> 00:01:07,650
+my life. I always saw the
+life of an entrepreneur as
+
+
+24
+00:01:07,650 --> 00:01:09,450
+being relatively high
+reward,
+
+
+25
+00:01:09,450 --> 00:01:11,770
+but also having a high
+degree of variability,
+
+
+26
+00:01:11,770 --> 00:01:13,930
+and it's almost like a
+constant fun adventure.
+
+
+27
+00:01:24,010 --> 00:01:26,610
+I left the University of
+Michigan on May 2nd,
+
+
+28
+00:01:26,610 --> 00:01:28,850
+and I started working at
+Amazon on May 11th,
+
+
+29
+00:01:28,850 --> 00:01:31,090
+so there was very little
+downtime in between when I
+
+
+30
+00:01:31,130 --> 00:01:32,250
+left and when I started.
+
+
+31
+00:01:38,850 --> 00:01:41,770
+I had a group of roughly 100
+warehouse associates.
+
+
+32
+00:01:41,770 --> 00:01:43,970
+I was responsible for
+overseeing their daily
+
+
+33
+00:01:43,970 --> 00:01:46,090
+performance. It was a really
+interesting time kind of
+
+
+34
+00:01:46,130 --> 00:01:48,490
+post-pandemic, because
+everybody was really focused
+
+
+35
+00:01:48,490 --> 00:01:50,570
+on social distancing and
+working from home,
+
+
+36
+00:01:50,570 --> 00:01:51,970
+and that just didn't exist
+for me.
+
+
+37
+00:01:51,970 --> 00:01:55,370
+I started every single day
+with 100 people coming
+
+
+38
+00:01:55,370 --> 00:01:57,890
+directly up to my face and
+asking me where they should
+
+
+39
+00:01:57,890 --> 00:02:04,430
+be working. My next step
+that I was looking towards
+
+
+40
+00:02:04,430 --> 00:02:06,510
+was the project management
+space,
+
+
+41
+00:02:06,510 --> 00:02:09,230
+and I eventually always had
+my eyes on moving to the
+
+
+42
+00:02:09,230 --> 00:02:10,950
+product or software space.
+
+
+43
+00:02:11,830 --> 00:02:13,670
+I wanted to move into this
+space because of the fact
+
+
+44
+00:02:13,670 --> 00:02:15,590
+that that industry changed
+more and there was more
+
+
+45
+00:02:15,590 --> 00:02:17,670
+exciting projects,
+but also because of the fact
+
+
+46
+00:02:17,670 --> 00:02:19,630
+that those jobs paid more
+too.
+
+
+47
+00:02:25,830 --> 00:02:27,990
+So what I did is looked
+around the warehouse that I
+
+
+48
+00:02:27,990 --> 00:02:29,950
+was in and found
+opportunities for me to
+
+
+49
+00:02:29,990 --> 00:02:32,710
+create new projects that I
+could use to build a
+
+
+50
+00:02:32,710 --> 00:02:35,350
+portfolio to get me to the
+project management role.
+
+
+51
+00:02:35,390 --> 00:02:38,030
+I ended up getting funding
+from the site's general
+
+
+52
+00:02:38,030 --> 00:02:39,950
+manager, from our safety
+teams,
+
+
+53
+00:02:39,990 --> 00:02:41,830
+as well as creating a
+project opportunity that
+
+
+54
+00:02:41,830 --> 00:02:43,350
+involved the entire
+building.
+
+
+55
+00:02:43,350 --> 00:02:45,390
+This, as well as a few other
+opportunities that I
+
+
+56
+00:02:45,390 --> 00:02:47,430
+identified, were what really
+helped me move to that
+
+
+57
+00:02:47,430 --> 00:02:49,030
+project manager opportunity.
+
+
+58
+00:02:54,990 --> 00:02:57,270
+The career of product
+management is all about
+
+
+59
+00:02:57,270 --> 00:02:59,150
+looking a few years in the
+future,
+
+
+60
+00:02:59,150 --> 00:03:01,520
+devising a plan,
+and working backwards from
+
+
+61
+00:03:01,520 --> 00:03:03,440
+there. I did the same thing
+with my career.
+
+
+62
+00:03:03,440 --> 00:03:05,640
+And so when I thought about
+the mentors I wanted to
+
+
+63
+00:03:05,640 --> 00:03:08,000
+have, what I did is looked
+at people who were a few
+
+
+64
+00:03:08,000 --> 00:03:10,560
+steps ahead of me,
+and then maybe 5 to 10 steps
+
+
+65
+00:03:10,560 --> 00:03:13,280
+ahead and ask them for
+advice on the skills they
+
+
+66
+00:03:13,280 --> 00:03:15,640
+had built and the areas in
+which their careers had
+
+
+67
+00:03:15,640 --> 00:03:23,440
+grown. I learned how to code
+by using a software bootcamp
+
+
+68
+00:03:23,440 --> 00:03:25,320
+from Georgia Tech,
+which I did over the course
+
+
+69
+00:03:25,320 --> 00:03:26,640
+of about six months.
+
+
+70
+00:03:26,640 --> 00:03:29,360
+I was always finding ways to
+be creative about the role
+
+
+71
+00:03:29,360 --> 00:03:32,120
+that I was currently in,
+going above and beyond to
+
+
+72
+00:03:32,160 --> 00:03:34,400
+find ways that I could apply
+that next role,
+
+
+73
+00:03:34,400 --> 00:03:36,360
+and both building my career
+progress,
+
+
+74
+00:03:36,360 --> 00:03:38,600
+as well as the skills for
+where I wanted to go.
+
+
+75
+00:03:57,680 --> 00:04:00,160
+I'm very fortunate that my
+girlfriend's law school
+
+
+76
+00:04:00,160 --> 00:04:03,140
+stipend covers about half of
+the expenses for the
+
+
+77
+00:04:03,140 --> 00:04:05,060
+apartment. We largely split
+rent,
+
+
+78
+00:04:05,060 --> 00:04:07,620
+as well as some of the
+utilities and water that
+
+
+79
+00:04:07,900 --> 00:04:10,100
+come with it. So there's a
+couple hundred other dollars
+
+
+80
+00:04:10,100 --> 00:04:12,060
+that are covered by that
+stipend too.
+
+
+81
+00:04:13,260 --> 00:04:15,380
+Anywhere on average per
+month, I'm spending about
+
+
+82
+00:04:15,380 --> 00:04:18,100
+$5,000, which matches the
+income that I have
+
+
+83
+00:04:18,100 --> 00:04:20,740
+currently. Most of that
+expense is going towards
+
+
+84
+00:04:20,740 --> 00:04:23,500
+food, insurance and rent
+money.
+
+
+85
+00:04:23,660 --> 00:04:25,900
+Transportation, thankfully,
+in New York is a much
+
+
+86
+00:04:25,900 --> 00:04:28,500
+smaller amount. I don't have
+to pay for a car or parking.
+
+
+87
+00:04:28,540 --> 00:04:30,660
+I will use the subway for
+most of the time that I get
+
+
+88
+00:04:30,660 --> 00:04:33,100
+around. One of the things
+that I do like is just going
+
+
+89
+00:04:33,100 --> 00:04:35,460
+out to restaurants with my
+friends and girlfriend,
+
+
+90
+00:04:35,460 --> 00:04:37,580
+and that's probably one of
+the few luxuries that I
+
+
+91
+00:04:37,580 --> 00:04:39,020
+really keep for myself too.
+
+
+92
+00:04:44,260 --> 00:04:46,100
+When I was at Amazon,
+I was a little lucky to
+
+
+93
+00:04:46,140 --> 00:04:49,380
+actually have a lower cost
+of living that enabled me to
+
+
+94
+00:04:49,420 --> 00:04:50,860
+save more of my money.
+
+
+95
+00:04:50,900 --> 00:04:53,580
+I was doing a lot of travel
+between New York and Atlanta
+
+
+96
+00:04:53,580 --> 00:04:56,540
+at the time, staying both
+with my girlfriend for a few
+
+
+97
+00:04:56,540 --> 00:04:58,780
+weeks, doing a lot of work
+related travel,
+
+
+98
+00:04:58,780 --> 00:05:00,300
+and staying with some
+family.
+
+
+99
+00:05:00,340 --> 00:05:02,990
+I was able to save a lot of
+money on rent,
+
+
+100
+00:05:02,990 --> 00:05:05,950
+since I didn't have to pay a
+continuous place to live.
+
+
+101
+00:05:06,110 --> 00:05:09,310
+I was saving upwards of
+about 80% of what I was
+
+
+102
+00:05:09,310 --> 00:05:11,030
+making on a month to month
+basis.
+
+
+103
+00:05:15,950 --> 00:05:19,150
+My financial goal is to have
+an overall net worth of $1
+
+
+104
+00:05:19,150 --> 00:05:20,750
+million by the time I'm 30.
+
+
+105
+00:05:20,790 --> 00:05:23,070
+This feels like a relatively
+high milestone because of
+
+
+106
+00:05:23,070 --> 00:05:25,150
+the fact that I've been
+working in high net worth
+
+
+107
+00:05:25,150 --> 00:05:27,390
+jobs for a while,
+as well as the fact that I
+
+
+108
+00:05:27,390 --> 00:05:29,950
+want to be able to enter
+this next stage of my life
+
+
+109
+00:05:29,950 --> 00:05:32,270
+with a high degree of
+certainty and financial
+
+
+110
+00:05:32,270 --> 00:05:41,230
+stability. I knew that
+
+
+111
+00:05:41,230 --> 00:05:44,310
+my time at Amazon was going
+to be eventually limited.
+
+
+112
+00:05:44,430 --> 00:05:46,870
+I actually had originally
+planned to leave earlier,
+
+
+113
+00:05:46,870 --> 00:05:48,550
+but it just didn't feel
+right yet.
+
+
+114
+00:05:53,910 --> 00:05:56,430
+I always had the dream of
+owning my own company at the
+
+
+115
+00:05:56,430 --> 00:05:58,270
+forefront of technology when
+I grew up,
+
+
+116
+00:05:58,270 --> 00:06:00,790
+and technology was an area
+where I always felt I could
+
+
+117
+00:06:00,790 --> 00:06:03,410
+innovate and also do
+something new every single
+
+
+118
+00:06:03,410 --> 00:06:03,610
+day.
+
+
+119
+00:06:03,650 --> 00:06:05,250
+I used to work for Amazon
+for a while,
+
+
+120
+00:06:05,250 --> 00:06:08,570
+so like pretty familiar with
+like at least AWS based
+
+
+121
+00:06:08,570 --> 00:06:09,050
+stack.
+
+
+122
+00:06:09,330 --> 00:06:12,090
+I was reaching my late 20s,
+and so it felt like a great
+
+
+123
+00:06:12,090 --> 00:06:14,570
+time to continue taking
+risks in my career.
+
+
+124
+00:06:14,610 --> 00:06:16,730
+Thankfully, because of my
+career at Amazon, I was able
+
+
+125
+00:06:16,730 --> 00:06:20,610
+to amass about $650,000 over
+the course of my five years
+
+
+126
+00:06:20,610 --> 00:06:22,410
+there, which gave me a
+really good financial
+
+
+127
+00:06:22,410 --> 00:06:23,730
+cushion to leave my job
+with.
+
+
+128
+00:06:32,290 --> 00:06:35,330
+Initially I was using my own
+savings to cover the cost of
+
+
+129
+00:06:35,370 --> 00:06:38,010
+doing my business,
+but about 2 to 3 months in,
+
+
+130
+00:06:38,010 --> 00:06:40,250
+I was able to start paying
+myself back.
+
+
+131
+00:06:40,450 --> 00:06:42,970
+And now at this point,
+because I'm making about
+
+
+132
+00:06:43,010 --> 00:06:44,290
+what my living expenses are,
+
+
+133
+00:06:44,330 --> 00:06:46,970
+I'm no longer having to rely
+on my own savings to
+
+
+134
+00:06:47,010 --> 00:06:48,610
+continue funding the
+company.
+
+
+135
+00:06:55,090 --> 00:06:57,370
+For the near term,
+especially the next 1 to 2
+
+
+136
+00:06:57,370 --> 00:07:00,090
+years, I will probably be
+focusing largely just on
+
+
+137
+00:07:00,130 --> 00:07:02,460
+making sure the company
+continues to run and grow.
+
+
+138
+00:07:02,500 --> 00:07:05,780
+Usually I spend about on
+average 80 hours a week
+
+
+139
+00:07:05,780 --> 00:07:07,620
+working, and if I'm not
+working,
+
+
+140
+00:07:07,620 --> 00:07:10,380
+I'll be spending my time
+with my friends and family
+
+
+141
+00:07:10,380 --> 00:07:12,020
+or taking care of my health
+in the gym.
+
+
+142
+00:07:12,020 --> 00:07:13,260
+And that's frankly,
+all I do.
+
+
+143
+00:07:13,300 --> 00:07:17,300
+I think a successful life to
+me is one that balances work
+
+
+144
+00:07:17,340 --> 00:07:19,620
+as well as time with family
+and friends.
+
+
+145
+00:07:19,620 --> 00:07:21,780
+If I can have a really
+successful business and a
+
+
+146
+00:07:21,780 --> 00:07:23,380
+really successful family
+life,
+
+
+147
+00:07:23,420 --> 00:07:25,820
+that's kind of all that I'm
+trying to optimize for.
+
+
+148
+00:07:25,860 --> 00:07:27,500
+And wherever that journey
+takes me is where I'm
+
+
+149
+00:07:27,500 --> 00:07:30,220
+willing to go. The biggest
+thing I've learned during my
+
+
+150
+00:07:30,220 --> 00:07:32,940
+career at Amazon that's
+helped both me and a ton of
+
+
+151
+00:07:32,940 --> 00:07:34,260
+the people that I've
+mentored,
+
+
+152
+00:07:34,460 --> 00:07:36,780
+is to just be creative about
+what you can do in your
+
+
+153
+00:07:36,780 --> 00:07:37,820
+current environment.
+
+
+154
+00:07:37,980 --> 00:07:41,180
+People oftentimes think that
+where they are is kind of a
+
+
+155
+00:07:41,180 --> 00:07:43,220
+little bit of a limitation
+or a box.
+
+
+156
+00:07:43,220 --> 00:07:45,740
+Having the agency to just
+look around corners,
+
+
+157
+00:07:45,780 --> 00:07:47,580
+try the things out that you
+want to do,
+
+
+158
+00:07:47,580 --> 00:07:49,980
+and building those things
+for yourself is something
+
+
+159
+00:07:49,980 --> 00:07:52,660
+that the sort of nature of
+experimentation gives people
+
+
+160
+00:07:52,660 --> 00:07:54,940
+the freedom to grow their
+career in the direction they
+
+
+161
+00:07:54,940 --> 00:07:55,380
+want.
+
+

@@ -1,0 +1,1060 @@
+﻿1
+00:00:03,274 --> 00:00:04,710
+[music]
+
+
+2
+00:00:04,720 --> 00:00:06,990
+>> Hello. I decided to create the landline
+
+
+3
+00:00:07,000 --> 00:00:09,830
+phone because I realized one day that
+
+
+4
+00:00:09,840 --> 00:00:11,430
+the colors on my phone were more
+
+
+5
+00:00:11,440 --> 00:00:13,090
+beautiful than the colors in real life,
+
+
+6
+00:00:13,100 --> 00:00:14,470
+[music] and that was a major problem for
+
+
+7
+00:00:14,480 --> 00:00:17,470
+me. Well, of all the nerve.
+
+
+8
+00:00:17,480 --> 00:00:18,990
+I think, like a lot of people, it made
+
+
+9
+00:00:19,000 --> 00:00:21,470
+me think about, you know, simpler times.
+
+
+10
+00:00:21,480 --> 00:00:23,270
+My name is Kat Gatsi. [music] I'm 29
+
+
+11
+00:00:23,280 --> 00:00:25,510
+years old, and in 2025, my landline
+
+
+12
+00:00:25,520 --> 00:00:26,870
+phone business brought in about
+
+
+13
+00:00:26,880 --> 00:00:30,470
+$789,000.
+
+
+14
+00:00:30,480 --> 00:00:31,750
+I had the idea to create a
+
+
+15
+00:00:31,760 --> 00:00:33,990
+Bluetooth-compatible landline phone back
+
+
+16
+00:00:34,000 --> 00:00:35,830
+in [music] 2023.
+
+
+17
+00:00:35,840 --> 00:00:38,630
+I had spent the last 3 years since the
+
+
+18
+00:00:38,640 --> 00:00:40,390
+start of the COVID pandemic trying to
+
+
+19
+00:00:40,400 --> 00:00:42,990
+spend less time on my phone in general.
+
+
+20
+00:00:43,000 --> 00:00:45,110
+So, naturally, it made me hearken back
+
+
+21
+00:00:45,120 --> 00:00:46,750
+to the time that I was growing up when I
+
+
+22
+00:00:46,760 --> 00:00:48,390
+had a landline phone and I had to share
+
+
+23
+00:00:48,400 --> 00:00:50,070
+the line with my siblings and my family
+
+
+24
+00:00:50,080 --> 00:00:51,710
+before we all had smartphones. Then, I
+
+
+25
+00:00:51,720 --> 00:00:53,350
+looked up how to actually get a landline
+
+
+26
+00:00:53,360 --> 00:00:54,550
+phone, and I realized you need a
+
+
+27
+00:00:54,560 --> 00:00:56,470
+separate phone number, and it costs like
+
+
+28
+00:00:56,480 --> 00:00:58,630
+70 or 80 dollars a month minimum, and I
+
+
+29
+00:00:58,640 --> 00:00:59,790
+wasn't willing to do either of those
+
+
+30
+00:00:59,800 --> 00:01:01,750
+things. With my technical background, I
+
+
+31
+00:01:01,760 --> 00:01:03,350
+thought to myself, it probably wouldn't
+
+
+32
+00:01:03,360 --> 00:01:05,790
+be that difficult to just hook up a
+
+
+33
+00:01:05,800 --> 00:01:07,750
+landline phone to my smartphone. Then, I
+
+
+34
+00:01:07,760 --> 00:01:08,990
+started tinkering around [music] and
+
+
+35
+00:01:09,000 --> 00:01:10,270
+prototyping and figuring out a way to
+
+
+36
+00:01:10,280 --> 00:01:11,390
+build that.
+
+
+37
+00:01:11,400 --> 00:01:12,830
+I studied science, technology, and
+
+
+38
+00:01:12,840 --> 00:01:15,230
+society at Stanford University. When I
+
+
+39
+00:01:15,240 --> 00:01:16,310
+had the chance to start working in
+
+
+40
+00:01:16,320 --> 00:01:17,510
+startups, I was working much more
+
+
+41
+00:01:17,520 --> 00:01:19,390
+closely with the C-suite. [music] Once I
+
+
+42
+00:01:19,400 --> 00:01:21,070
+did that, I kind of realized these
+
+
+43
+00:01:21,080 --> 00:01:22,710
+people aren't wizards. This is not
+
+
+44
+00:01:22,720 --> 00:01:24,350
+rocket science. I think if they can do
+
+
+45
+00:01:24,360 --> 00:01:25,830
+it, I can do it, too. The phone on the
+
+
+46
+00:01:25,840 --> 00:01:29,110
+wall will ring in real life.
+
+
+47
+00:01:29,120 --> 00:01:30,910
+Just like that.
+
+
+48
+00:01:30,920 --> 00:01:32,350
+Hey, baby. I made this landline phone
+
+
+49
+00:01:32,360 --> 00:01:33,550
+that connects to your iPhone via
+
+
+50
+00:01:33,560 --> 00:01:36,870
+Bluetooth so that if somebody calls you,
+
+
+51
+00:01:36,880 --> 00:01:38,110
+it actually starts ringing, and you can
+
+
+52
+00:01:38,120 --> 00:01:46,670
+pick it up.
+
+
+53
+00:01:46,680 --> 00:01:48,110
+I think it took off the way that it did
+
+
+54
+00:01:48,120 --> 00:01:49,990
+at that time [music] because as a
+
+
+55
+00:01:50,000 --> 00:01:52,430
+creator, your job is really to kind of
+
+
+56
+00:01:52,440 --> 00:01:54,616
+hold an antenna out into the zeitgeist
+
+
+57
+00:01:54,626 --> 00:01:57,550
+[music] and pick up on what people want.
+
+
+58
+00:01:57,560 --> 00:02:00,950
+Creatively, spiritually, emotionally.
+
+
+59
+00:02:00,960 --> 00:02:02,990
+Physical phones are Bluetooth landline
+
+
+60
+00:02:03,000 --> 00:02:04,830
+phones. It comes out of the box, it's
+
+
+61
+00:02:04,840 --> 00:02:06,406
+battery-powered, so you just turn it on.
+
+
+62
+00:02:06,416 --> 00:02:09,070
+[music] It connects via Bluetooth to
+
+
+63
+00:02:09,080 --> 00:02:10,830
+your smartphone. From that point
+
+
+64
+00:02:10,840 --> 00:02:12,510
+forward, as long as your smartphone is
+
+
+65
+00:02:12,520 --> 00:02:13,710
+paired to the physical [music] phone, if
+
+
+66
+00:02:13,720 --> 00:02:15,310
+you receive an inbound call, the
+
+
+67
+00:02:15,320 --> 00:02:16,990
+physical phone will ring in addition to
+
+
+68
+00:02:17,000 --> 00:02:18,870
+your smartphone. You can pick it up,
+
+
+69
+00:02:18,880 --> 00:02:20,630
+that initiates the call, and then if you
+
+
+70
+00:02:20,640 --> 00:02:22,350
+put it down, it [music] hangs up the
+
+
+71
+00:02:22,360 --> 00:02:24,270
+call. If you want to make an outbound
+
+
+72
+00:02:24,280 --> 00:02:25,670
+call on the physical phone, pick up the
+
+
+73
+00:02:25,680 --> 00:02:27,150
+handset, dial the number you want to
+
+
+74
+00:02:27,160 --> 00:02:28,910
+call, and it'll start [music] ringing. A
+
+
+75
+00:02:28,920 --> 00:02:30,310
+lot of us nowadays don't have people's
+
+
+76
+00:02:30,320 --> 00:02:32,110
+phone numbers memorized, and so we built
+
+
+77
+00:02:32,120 --> 00:02:33,710
+in this feature where if you pick up the
+
+
+78
+00:02:33,720 --> 00:02:35,470
+handset and you dial [music] star, it
+
+
+79
+00:02:35,480 --> 00:02:37,630
+activates Siri. So, you can just say,
+
+
+80
+00:02:37,640 --> 00:02:39,470
+"Call Mom." And it'll actually [music]
+
+
+81
+00:02:39,480 --> 00:02:41,030
+place an outbound call directly to the
+
+
+82
+00:02:41,040 --> 00:02:42,630
+contact that's saved in your phone as
+
+
+83
+00:02:42,640 --> 00:02:44,430
+Mom. The physical phone will ring for
+
+
+84
+00:02:44,440 --> 00:02:47,390
+calls from FaceTime, WhatsApp, [music]
+
+
+85
+00:02:47,400 --> 00:02:49,590
+and regular phone calls. You can also
+
+
+86
+00:02:49,600 --> 00:02:52,256
+place outbound calls the same way.
+
+
+87
+00:02:52,266 --> 00:03:01,190
+>> [music]
+
+
+88
+00:03:01,200 --> 00:03:03,070
+>> We have our rotary phones, which are
+
+
+89
+00:03:03,080 --> 00:03:04,350
+some of our most popular sellers. So,
+
+
+90
+00:03:04,360 --> 00:03:06,229
+this is entirely what we sold in our
+
+
+91
+00:03:06,239 --> 00:03:07,322
+first round of production,
+
+
+92
+00:03:07,332 --> 00:03:07,630
+>> [music]
+
+
+93
+00:03:07,640 --> 00:03:10,670
+>> plus the red wall-mounted hanging phone.
+
+
+94
+00:03:10,680 --> 00:03:11,830
+And this is one of our phones that's
+
+
+95
+00:03:11,840 --> 00:03:13,190
+coming out super, super soon in the
+
+
+96
+00:03:13,200 --> 00:03:15,390
+spring of 2026. This is my personal
+
+
+97
+00:03:15,400 --> 00:03:16,910
+favorite because [music] the original,
+
+
+98
+00:03:16,920 --> 00:03:19,430
+original prototype from 2023 looked
+
+
+99
+00:03:19,440 --> 00:03:22,949
+exactly like this.
+
+
+100
+00:03:22,959 --> 00:03:24,390
+With the profits, we are reinvesting
+
+
+101
+00:03:24,400 --> 00:03:25,949
+back into more research and development
+
+
+102
+00:03:25,959 --> 00:03:28,470
+for new models, new designs, and hiring
+
+
+103
+00:03:28,480 --> 00:03:30,270
+to grow the team. I actually do not take
+
+
+104
+00:03:30,280 --> 00:03:32,710
+a salary from physical phones. I'm able
+
+
+105
+00:03:32,720 --> 00:03:34,177
+to support myself with the salary that
+
+
+106
+00:03:34,187 --> 00:03:35,430
+[music] I earn just from the media
+
+
+107
+00:03:35,440 --> 00:03:38,070
+business because Catchy PT has its own
+
+
+108
+00:03:38,080 --> 00:03:40,270
+lines of business, primarily surrounding
+
+
+109
+00:03:40,280 --> 00:03:41,710
+branded content [music] and content
+
+
+110
+00:03:41,720 --> 00:03:43,270
+partnerships. My current role in
+
+
+111
+00:03:43,280 --> 00:03:45,110
+physical phones is that I am the
+
+
+112
+00:03:45,120 --> 00:03:46,790
+founder, but it's not like a typical
+
+
+113
+00:03:46,800 --> 00:03:48,830
+tech founder where I'm involved in the
+
+
+114
+00:03:48,840 --> 00:03:50,509
+everyday, day-to-day decisions of the
+
+
+115
+00:03:50,519 --> 00:03:52,910
+company. The company actually now has a
+
+
+116
+00:03:52,920 --> 00:03:55,310
+CEO, [music] and that CEO runs the
+
+
+117
+00:03:55,320 --> 00:03:58,150
+business day-to-day. My role is as a
+
+
+118
+00:03:58,160 --> 00:04:01,150
+creator entrepreneur. So, it's my job to
+
+
+119
+00:04:01,160 --> 00:04:02,870
+actually integrate [music]
+
+
+120
+00:04:02,880 --> 00:04:05,150
+the story of physical phones directly
+
+
+121
+00:04:05,160 --> 00:04:07,190
+into my content.
+
+
+122
+00:04:07,200 --> 00:04:11,470
+Oh, gorgeous, shiny. Wow.
+
+
+123
+00:04:11,480 --> 00:04:13,590
+The entire first round of production for
+
+
+124
+00:04:13,600 --> 00:04:15,750
+the physical phones was funded by our
+
+
+125
+00:04:15,760 --> 00:04:17,310
+pre-orders. [music] So, we took out no
+
+
+126
+00:04:17,320 --> 00:04:19,509
+loans, we took no investment. It also
+
+
+127
+00:04:19,519 --> 00:04:21,430
+provided for things like warehousing,
+
+
+128
+00:04:21,440 --> 00:04:23,470
+shipping, printing, hiring, and
+
+
+129
+00:04:23,480 --> 00:04:24,430
+everything else that we needed to
+
+
+130
+00:04:24,440 --> 00:04:25,350
+actually get the business off the
+
+
+131
+00:04:25,360 --> 00:04:28,030
+ground.
+
+
+132
+00:04:28,040 --> 00:04:30,030
+We source our phones from a manufacturer
+
+
+133
+00:04:30,040 --> 00:04:32,150
+in Asia. When we started the business,
+
+
+134
+00:04:32,160 --> 00:04:33,750
+the new tariffs from the Trump
+
+
+135
+00:04:33,760 --> 00:04:36,470
+administration were already in effect.
+
+
+136
+00:04:36,480 --> 00:04:38,368
+They levied a huge
+
+
+137
+00:04:38,378 --> 00:04:38,430
+>> [music]
+
+
+138
+00:04:38,440 --> 00:04:40,470
+>> whopping portion of our profits directly
+
+
+139
+00:04:40,480 --> 00:04:42,470
+out of us. It was difficult finding a
+
+
+140
+00:04:42,480 --> 00:04:45,070
+supplier simply because I had absolutely
+
+
+141
+00:04:45,080 --> 00:04:47,270
+never done it before. So, this was the
+
+
+142
+00:04:47,280 --> 00:04:49,510
+first sample we ever got from a
+
+
+143
+00:04:49,520 --> 00:04:51,550
+manufacturer. It was close enough to the
+
+
+144
+00:04:51,560 --> 00:04:52,870
+kind of functionality that we were
+
+
+145
+00:04:52,880 --> 00:04:54,150
+looking for that we were able to proceed
+
+
+146
+00:04:54,160 --> 00:04:55,470
+with conversations [music] for that
+
+
+147
+00:04:55,480 --> 00:04:57,230
+factory at that time. The process of
+
+
+148
+00:04:57,240 --> 00:04:59,110
+going back and forth with a manufacturer
+
+
+149
+00:04:59,120 --> 00:05:01,350
+is probably the longest, [music] most
+
+
+150
+00:05:01,360 --> 00:05:03,190
+labor-intensive part of the entire
+
+
+151
+00:05:03,200 --> 00:05:05,670
+process. It's pretty draining, honestly,
+
+
+152
+00:05:05,680 --> 00:05:07,950
+cuz what I underestimated before
+
+
+153
+00:05:07,960 --> 00:05:10,270
+building physical phones was just how
+
+
+154
+00:05:10,280 --> 00:05:13,190
+every single detail [music] gets poured
+
+
+155
+00:05:13,200 --> 00:05:15,670
+over for a hardware product. I mean, we
+
+
+156
+00:05:15,680 --> 00:05:17,470
+finished that process for our first
+
+
+157
+00:05:17,480 --> 00:05:25,030
+model within 2 to 3 months.
+
+
+158
+00:05:25,040 --> 00:05:26,550
+The only way for us to meet that goal
+
+
+159
+00:05:26,560 --> 00:05:28,790
+was to actually air [music] freight all
+
+
+160
+00:05:28,800 --> 00:05:31,270
+of the phones over to our warehouse
+
+
+161
+00:05:31,280 --> 00:05:33,630
+directly from our manufacturer in Asia.
+
+
+162
+00:05:33,640 --> 00:05:35,909
+It was a huge hit to our profit margin,
+
+
+163
+00:05:35,919 --> 00:05:38,150
+but I also think it's those kinds of
+
+
+164
+00:05:38,160 --> 00:05:40,150
+decisions where you really stand up for
+
+
+165
+00:05:40,160 --> 00:05:41,790
+your customer and you show them how much
+
+
+166
+00:05:41,800 --> 00:05:44,510
+you care. I called in every single
+
+
+167
+00:05:44,520 --> 00:05:47,030
+friend, family member, colleague,
+
+
+168
+00:05:47,040 --> 00:05:49,110
+neighbor that I knew and [music]
+
+
+169
+00:05:49,120 --> 00:05:51,190
+basically asked anybody with a pair of
+
+
+170
+00:05:51,200 --> 00:05:53,910
+hands to come to the warehouse and help
+
+
+171
+00:05:53,920 --> 00:05:56,470
+us break down and ship all of these
+
+
+172
+00:05:56,480 --> 00:05:59,030
+phones within 24 [music] hours. We did
+
+
+173
+00:05:59,040 --> 00:06:01,470
+it all directly on the dock of the
+
+
+174
+00:06:01,480 --> 00:06:03,750
+warehouse overnight and in the hallway
+
+
+175
+00:06:03,760 --> 00:06:11,110
+of the loading dock.
+
+
+176
+00:06:11,120 --> 00:06:13,030
+For physical phones, I hope that this
+
+
+177
+00:06:13,040 --> 00:06:15,590
+year will see a lot of growth. I have
+
+
+178
+00:06:15,600 --> 00:06:17,710
+some interest in maybe exploring things
+
+
+179
+00:06:17,720 --> 00:06:20,030
+like selling to retail or exploring
+
+
+180
+00:06:20,040 --> 00:06:22,270
+other avenues that [music] go outside of
+
+
+181
+00:06:22,280 --> 00:06:24,310
+just pure organic social media marketing
+
+
+182
+00:06:24,320 --> 00:06:27,630
+that's tied directly to me.
+
+
+183
+00:06:27,640 --> 00:06:29,550
+One of the main questions that we're
+
+
+184
+00:06:29,560 --> 00:06:31,670
+toying [music] with right now is do we
+
+
+185
+00:06:31,680 --> 00:06:33,550
+want to continue to have this sort of
+
+
+186
+00:06:33,560 --> 00:06:36,110
+drop model where we ship out large
+
+
+187
+00:06:36,120 --> 00:06:36,830
+quantities [music]
+
+
+188
+00:06:36,840 --> 00:06:39,390
+of inventory at a time or do we want to
+
+
+189
+00:06:39,400 --> 00:06:41,390
+have more of a traditional e-commerce or
+
+
+190
+00:06:41,400 --> 00:06:43,390
+evergreen model where we have stock
+
+
+191
+00:06:43,400 --> 00:06:45,310
+consistently? There's pros and cons to
+
+
+192
+00:06:45,320 --> 00:06:47,909
+each. What I'm building next is called
+
+
+193
+00:06:47,919 --> 00:06:50,350
+Cat Labs and it's [music] a place where
+
+
+194
+00:06:50,360 --> 00:06:52,950
+we will be building the next five 10
+
+
+195
+00:06:52,960 --> 00:06:55,230
+physical phones over and over and over
+
+
+196
+00:06:55,240 --> 00:06:56,830
+again. [music] It might not be hardware,
+
+
+197
+00:06:56,840 --> 00:06:58,270
+it might not be phones, maybe it's
+
+
+198
+00:06:58,280 --> 00:06:59,849
+software, maybe it's an app, maybe
+
+
+199
+00:06:59,859 --> 00:07:00,870
+[music] it's a website, maybe it's a
+
+
+200
+00:07:00,880 --> 00:07:02,710
+service, something different. I do see
+
+
+201
+00:07:02,720 --> 00:07:04,670
+myself continuing to be very involved
+
+
+202
+00:07:04,680 --> 00:07:06,950
+with physical phones but in a way that
+
+
+203
+00:07:06,960 --> 00:07:09,390
+leverages my [music] unique advantages
+
+
+204
+00:07:09,400 --> 00:07:11,350
+as a creator entrepreneur. So,
+
+
+205
+00:07:11,360 --> 00:07:13,909
+overseeing the business and working on
+
+
+206
+00:07:13,919 --> 00:07:16,110
+it as opposed to working in it. As a
+
+
+207
+00:07:16,120 --> 00:07:19,310
+creator founder, my advantages and my
+
+
+208
+00:07:19,320 --> 00:07:21,150
+zone of genius if you will comes from my
+
+
+209
+00:07:21,160 --> 00:07:23,310
+ability to stick that cultural antenna
+
+
+210
+00:07:23,320 --> 00:07:25,790
+up into the air and understand what my
+
+
+211
+00:07:25,800 --> 00:07:27,550
+audience wants [music] and being able to
+
+
+212
+00:07:27,560 --> 00:07:31,840
+predict and build what they want next.
+
+

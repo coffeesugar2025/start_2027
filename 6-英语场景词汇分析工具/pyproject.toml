@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scenelex"
+version = "1.0.0"
+description = "从 Word / SRT / 文本中提取高频词汇并按场景分组"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "python-docx>=1.1.0",
+    "jieba>=0.42.1",
+]
+
+[project.scripts]
+scenelex = "scenelex.cli:main"
+
+[tool.setuptools]
+packages = ["scenelex"]

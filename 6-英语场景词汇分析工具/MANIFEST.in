@@ -1,0 +1,5 @@
+include README.md requirements.txt
+recursive-include 配置 *.json *.txt
+recursive-include 示例输入 *.docx *.srt *.txt *.md
+recursive-include 示例输出 *.csv *.json *.md
+recursive-include tests *.py
