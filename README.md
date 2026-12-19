@@ -37,3 +37,12 @@ python -m cnbc_corpus.cli export
 
 ## 20261217
 基于workbuddy生成的代码，熟悉智能体技术栈；
+
+## 20261218
+1、基于workbuddy生成的代码，熟悉智能体技术栈；
+2、分析英语单词，进行单词分析；
+
+## 20261219
+1、基于（https://e.vnexpress.net/）爬取网站新闻，java技术学习；
+2、分析英语单词，进行单词分析；
+
